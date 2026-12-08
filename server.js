@@ -7,7 +7,10 @@ const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 8080;
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Server listening on ${PORT}`);
+});
 const SECRET = process.env.SECRET || 'dev-secret-change-me';
 const DBURL = process.env.DATABASE_URL || '';
 
