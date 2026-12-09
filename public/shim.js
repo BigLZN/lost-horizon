@@ -13,6 +13,11 @@
   const pending = new Map(), subs = new Map(), peerCbs = [], topicCbs = {};
   let lastPresence = {}, lastPeers = null;
   let readyRes; const ready = new Promise(r => (readyRes = r)); // résout true (en ligne) ou false (hors ligne)
+  window.__lhModeration = { banned: false, muted: false };
+  function setModeration(m) {
+    window.__lhModeration = Object.assign({}, window.__lhModeration, m || {});
+    window.dispatchEvent(new CustomEvent('lh-moderation', { detail: window.__lhModeration }));
+  }
 
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -24,13 +29,15 @@
       const m = JSON.parse(ev.data);
       if (m.t === 'kicked') { kicked = true; return; }
       if (m.t === 'auth') {
-        if (!m.ok) { localStorage.removeItem(KEY); auth = null; showLogin('Session expirée, reconnecte-toi'); return; }
+        if (!m.ok) { localStorage.removeItem(KEY); auth = null; showLogin(m.err || 'Session expirée, reconnecte-toi'); return; }
+        setModeration(m);
         me = m; readyRes(true);
         for (const [id, s] of subs) ws.send(JSON.stringify({ t: 'sub', sid: id, ...s.q }));
         if (Object.keys(lastPresence).length) ws.send(JSON.stringify({ t: 'presence', v: lastPresence, rid: ++rid }));
       } else if (m.t === 'res') { const p = pending.get(m.rid); if (p) { pending.delete(m.rid); p(m); } }
       else if (m.t === 'snap') { const s = subs.get(m.sid); if (s) s.cb(m); }
       else if (m.t === 'peers') { lastPeers = m.peers; for (const f of peerCbs) try { f({ peers: m.peers }); } catch (e) { console.error(e); } }
+      else if (m.t === 'moderation') setModeration(m);
       else if (m.t === 'evt') { for (const f of topicCbs[m.topic] || []) try { f({ data: m.data, peer: m.peer, by: m.by }); } catch (e) { console.error(e); } }
     };
     sock.onclose = ev => { if (sock !== ws) return; for (const [, p] of pending) p({ ok: false, err: 'offline' }); pending.clear();
@@ -73,7 +80,11 @@
     db: { doc, collection: c => query(c, {}) },
     user: { id: async () => me && me.id, profiles: async ids => (await call({ t: 'profiles', ids })).profiles || {} },
     room: {
-      presence: async v => { if (v && typeof v === 'object') lastPresence = Object.assign({}, v); await call({ t: 'presence', v }); },
+      presence: async v => {
+        if (v && typeof v === 'object') lastPresence = Object.assign({}, v);
+        const r = await call({ t: 'presence', v });
+        if (typeof r.muted === 'boolean') setModeration({ muted: r.muted, mute: r.mute });
+      },
       onPeers: f => { peerCbs.push(f); if (lastPeers) f({ peers: lastPeers }); return () => {}; },
       on: (topic, f) => { (topicCbs[topic] = topicCbs[topic] || []).push(f); return () => {}; },
       emit: async (topic, data) => { must(await call({ t: 'emit', topic, data })); }

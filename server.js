@@ -15,7 +15,8 @@ const STRIPE_KEY = process.env.STRIPE_SECRET_KEY || '';      // clé secrète St
 const STRIPE_WH = process.env.STRIPE_WEBHOOK_SECRET || '';   // facultatif : secret du webhook (whsec_…)
 const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, ''); // ex. https://lost-horizon.onrender.com
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
-const DISCORD_WH = process.env.DISCORD_WEBHOOK_URL || ''; // salon Discord qui reçoit les signalements de bugs
+const DISCORD_WH = String(process.env.DISCORD_WEBHOOK_URL || '').trim().replace(/^['"<]+|['">]+$/g, ''); // salon Discord qui reçoit les signalements de bugs
+if (DISCORD_WH && !/^https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(DISCORD_WH)) console.warn('[discord] DISCORD_WEBHOOK_URL ne ressemble pas à un lien de webhook Discord (https://discord.com/api/webhooks/…) : vérifie le secret');
 if (!DISCORD_WH) console.warn('[discord] DISCORD_WEBHOOK_URL absent : les signalements ne seront pas transmis à Discord');
 const PASS_PRICE = 499; // 4,99 € en centimes
 const PASS_SEASON = 's1';
@@ -45,7 +46,7 @@ async function initStore() {
     console.log('Mode local (data.json) : ' + DOCS.size + ' documents');
   }
 }
-function addUser(u) { const o = { id: u.id, name: u.name, salt: u.salt, hash: u.hash, lname: u.lname }; USERS.set(o.lname, o); USER_BY_ID.set(o.id, o); }
+function addUser(u) { const o = { id: u.id, name: u.name, salt: u.salt, hash: u.hash, lname: u.lname, created: u.created || null }; USERS.set(o.lname, o); USER_BY_ID.set(o.id, o); }
 let localT = null;
 function saveLocal() { if (pool || localT) return; localT = setTimeout(() => { localT = null; fs.writeFileSync('data.json', JSON.stringify({ docs: Object.fromEntries(DOCS), users: [...USERS.values()] })); }, 1000); }
 async function persist(p, v) {
@@ -55,9 +56,98 @@ async function persist(p, v) {
     else await pool.query('INSERT INTO docs(path,data,updated) VALUES($1,$2,$3) ON CONFLICT(path) DO UPDATE SET data=$2, updated=$3', [p, v, Date.now()]);
   } catch (e) { console.error('persist', p, e.message); }
 }
+async function writeStoredDoc(p, v) {
+  if (pool) {
+    if (v === undefined) await pool.query('DELETE FROM docs WHERE path=$1', [p]);
+    else await pool.query('INSERT INTO docs(path,data,updated) VALUES($1,$2,$3) ON CONFLICT(path) DO UPDATE SET data=$2, updated=$3', [p, v, Date.now()]);
+  }
+  if (v === undefined) DOCS.delete(p); else DOCS.set(p, v);
+  if (!pool) saveLocal();
+}
+function trimStoredPrefix(prefix, max) {
+  const rows = [...DOCS].filter(([p]) => p.startsWith(prefix + '/')).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
+  for (const [p] of rows.slice(max)) { DOCS.delete(p); persist(p, undefined); }
+}
+function saveAuditRecord(prefix, id, value, max) {
+  const p = prefix + '/' + id;
+  if (DOCS.has(p)) return;
+  DOCS.set(p, value);
+  persist(p, value);
+  trimStoredPrefix(prefix, max);
+}
+function moderationFor(id) {
+  return DOCS.get('moderation/' + id) || { userId: id, ban: null, mute: null };
+}
+function ruleActive(rule, now = Date.now()) {
+  return !!rule && (rule.until == null || rule.until > now);
+}
+function applyModerationToConnections(userId) {
+  const moderation = moderationFor(userId), banned = ruleActive(moderation.ban), muted = ruleActive(moderation.mute);
+  for (const [ws, peer] of PEERS) {
+    if (peer.by !== userId) continue;
+    if (muted && peer.presence) delete peer.presence.m;
+    send(ws, { t: 'moderation', banned, muted, ban: moderation.ban, mute: moderation.mute });
+    peersDirty = true;
+    if (banned) {
+      send(ws, { t: 'auth', ok: false, err: 'Compte banni' + (moderation.ban.reason ? ' : ' + moderation.ban.reason : '') });
+      ws.close(4003, 'banned');
+    }
+  }
+}
+function recordMarketTrade(listingId, listing, buyer, at) {
+  const pairCount = [...DOCS.values()].filter(d => d && d.kind === 'market_trade' &&
+    d.sellerId === listing.s && d.buyerId === buyer.id && at - d.at <= 60 * 60 * 1000).length + 1;
+  const flags = [];
+  if (+listing.p >= 100000) flags.push('Montant élevé (100 000 pièces ou plus)');
+  if (pairCount >= 3) flags.push('Au moins 3 échanges entre ces joueurs en 1 heure');
+  saveAuditRecord('market_audit', listingId, {
+    kind: 'market_trade', listingId, sellerId: listing.s, buyerId: buyer.id,
+    item: listing.k, quantity: listing.q, price: +listing.p || 0,
+    offeredItem: listing.wk || '', offeredQuantity: +listing.wq || 0,
+    at, flagged: flags.length > 0, flags, reviewed: false, reviewNote: ''
+  }, 2000);
+}
+function auditOffer(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.length > 12) return null;
+  const offer = {};
+  for (const key of keys) {
+    if (!/^[a-z0-9_]{1,32}$/i.test(key)) return null;
+    const amount = Number(value[key]), max = key === 'coins' ? 10000000 : 99999;
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > max) return null;
+    offer[key] = amount;
+  }
+  return offer;
+}
+function canonicalOffer(offer) {
+  return Object.keys(offer).sort().map(key => key + ':' + offer[key]).join(',');
+}
+function recordPeerTrade(peer, at) {
+  const trade = peer.presence && peer.presence.tr;
+  if (!trade || trade.f !== 1 || trade.ok !== 1 || typeof trade.w !== 'string' || typeof trade.id !== 'string' || trade.id.length > 80) return;
+  const other = [...PEERS.values()].find(candidate => candidate.peer === trade.w);
+  const reciprocal = other && other.presence && other.presence.tr;
+  if (!other || other.by === peer.by || !reciprocal || reciprocal.w !== peer.peer || reciprocal.id !== trade.id || reciprocal.f !== 1 || reciprocal.ok !== 1) return;
+  const offerA = auditOffer(trade.o), offerB = auditOffer(reciprocal.o);
+  if (!offerA || !offerB || (!Object.keys(offerA).length && !Object.keys(offerB).length) ||
+      trade.s !== canonicalOffer(offerA) + '|' + canonicalOffer(offerB) ||
+      reciprocal.s !== canonicalOffer(offerB) + '|' + canonicalOffer(offerA)) return;
+  const pair = [peer.by, other.by].sort(), pairCount = [...DOCS.values()].filter(d => d && d.kind === 'peer_trade' &&
+    [d.playerAId, d.playerBId].sort().join(':') === pair.join(':') && at - d.at <= 60 * 60 * 1000).length + 1;
+  const flags = [];
+  if ((offerA.coins || 0) + (offerB.coins || 0) >= 100000) flags.push('100 000 pièces ou plus dans un échange');
+  if (pairCount >= 3) flags.push('Au moins 3 échanges entre ces joueurs en 1 heure');
+  const id = crypto.createHash('sha256').update(pair.join(':') + ':' + trade.id).digest('hex');
+  saveAuditRecord('market_audit', id, {
+    kind: 'peer_trade', listingId: id, tradeId: trade.id,
+    playerAId: peer.by, playerBId: other.by, offerA, offerB,
+    at, flagged: flags.length > 0, flags, reviewed: false, reviewNote: ''
+  }, 2000);
+}
 
 /* ---------- achats (passe premium) : gardés côté serveur, jamais modifiables par le jeu ---------- */
-const PRIV = p => /^(pay|bug)\//.test(p || '') || /^(pay|bug)$/.test(p || '');
+const PRIV = p => /^(pay|bug|moderation|admin_audit|market_audit)(\/|$)/.test(p || '');
 const hasPass = (uid, season = PASS_SEASON) => { const d = DOCS.get('pay/' + uid); return !!(d && d[season]); };
 function grantPass(uid, season, info) {
   if (!USER_BY_ID.get(uid)) return false;
@@ -189,7 +279,26 @@ app.get('/', (req, res) => res.type('html').send(page));
 app.get('/shim.js', (req, res) => res.sendFile(path.join(__dirname, 'public', 'shim.js')));
 app.get('/health', (req, res) => res.send('ok'));
 app.get('/cgv', (req, res) => res.sendFile(path.join(__dirname, 'public', 'cgv.html')));
-const authUser = req => verifyToken(String(req.headers.authorization || '').replace(/^Bearer /, ''));
+const authUser = req => {
+  const u = verifyToken(String(req.headers.authorization || '').replace(/^Bearer /, ''));
+  return u && !ruleActive(moderationFor(u.id).ban) ? u : null;
+};
+const adminFailures = new Map();
+function adminAuth(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  if (!ADMIN_KEY) return res.status(503).json({ err: 'Administration non configurée' });
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  const attempt = adminFailures.get(ip) || { count: 0, at: Date.now() };
+  if (Date.now() - attempt.at > 600000) { attempt.count = 0; attempt.at = Date.now(); }
+  if (attempt.count >= 15) return res.status(429).json({ err: 'Trop de tentatives admin, réessaie dans 10 minutes' });
+  const key = String(req.headers['x-admin-key'] || ''), supplied = Buffer.from(key), expected = Buffer.from(ADMIN_KEY);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    attempt.count++; adminFailures.set(ip, attempt);
+    return res.status(401).json({ err: 'Clé admin invalide' });
+  }
+  adminFailures.delete(ip);
+  next();
+}
 const baseUrl = req => PUBLIC_URL || ((String(req.headers['x-forwarded-proto'] || '').split(',')[0] || req.protocol || 'https') + '://' + req.headers.host);
 app.get('/api/pass', (req, res) => {
   const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
@@ -222,6 +331,115 @@ app.post('/api/pass/verify', async (req, res) => {
     res.json({ owned: false });
   } catch (e) { console.error('[stripe]', e.message); res.status(502).json({ err: 'Vérification impossible' }); }
 });
+app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+app.get('/api/admin/bugs', adminAuth, (req, res) => {
+  const reports = [...DOCS].filter(([p]) => p.startsWith('bug/')).map(([p, b]) => ({ id: p.slice(4), ...b, status: b.status || 'open' }))
+    .sort((a, b) => b.at - a.at).slice(0, 500);
+  res.json({ reports });
+});
+app.patch('/api/admin/bugs/:id', adminAuth, async (req, res) => {
+  const status = String(req.body && req.body.status || '');
+  if (!['open', 'resolved', 'ignored'].includes(status)) return res.status(400).json({ err: 'Statut invalide' });
+  const p = 'bug/' + String(req.params.id || '');
+  const report = DOCS.get(p);
+  if (!report) return res.status(404).json({ err: 'Signalement introuvable' });
+  const updated = { ...report, status, handledAt: Date.now() };
+  try {
+    await writeStoredDoc(p, updated);
+    const audit = { id: crypto.randomUUID(), action: 'bug_' + status, target: p.slice(4), reason: '', at: Date.now() };
+    await writeStoredDoc('admin_audit/' + audit.id, audit);
+    trimStoredPrefix('admin_audit', 1000);
+    res.json({ ok: true });
+  } catch (e) { console.error('[admin] mise à jour signalement', e.message); res.status(500).json({ err: 'Impossible d’enregistrer le changement' }); }
+});
+app.get('/api/admin/players', adminAuth, (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const players = [...USERS.values()].filter(u => !q || u.name.toLowerCase().includes(q) || u.id.toLowerCase() === q)
+    .map(u => {
+      const score = DOCS.get('scores/' + u.id) || {};
+      const moderation = moderationFor(u.id);
+      return { id: u.id, name: u.name, created: u.created || null, level: +score.lvl || 0, coins: +score.coins || 0, kills: +score.kills || 0,
+        banned: ruleActive(moderation.ban), ban: moderation.ban, muted: ruleActive(moderation.mute), mute: moderation.mute, pass: hasPass(u.id) };
+    }).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300);
+  res.json({ players });
+});
+app.post('/api/admin/players/:id/moderation', adminAuth, async (req, res) => {
+  const id = String(req.params.id || ''), action = String(req.body && req.body.action || '');
+  const user = USER_BY_ID.get(id);
+  if (!user) return res.status(404).json({ err: 'Joueur introuvable' });
+  if (!['ban', 'unban', 'mute', 'unmute'].includes(action)) return res.status(400).json({ err: 'Action invalide' });
+  const reason = String(req.body && req.body.reason || '').trim().slice(0, 300);
+  if ((action === 'ban' || action === 'mute') && reason.length < 3) return res.status(400).json({ err: 'Indique un motif (3 caractères minimum)' });
+  const durationMs = Number(req.body && req.body.durationMs);
+  if ((action === 'ban' || action === 'mute') && (!Number.isSafeInteger(durationMs) || durationMs < 0 || durationMs > 31536000000)) return res.status(400).json({ err: 'Durée invalide' });
+  const until = action === 'ban' || action === 'mute' ? (durationMs === 0 ? null : Date.now() + durationMs) : null;
+  const moderation = { ...moderationFor(id), userId: id };
+  if (action === 'ban') moderation.ban = { reason, until, at: Date.now() };
+  if (action === 'unban') moderation.ban = null;
+  if (action === 'mute') moderation.mute = { reason, until, at: Date.now() };
+  if (action === 'unmute') moderation.mute = null;
+  const audit = { id: crypto.randomUUID(), action, target: id, targetName: user.name, reason, until, at: Date.now() };
+  try {
+    await writeStoredDoc('moderation/' + id, moderation);
+    await writeStoredDoc('admin_audit/' + audit.id, audit);
+    trimStoredPrefix('admin_audit', 1000);
+    applyModerationToConnections(id);
+    res.json({ ok: true, banned: ruleActive(moderation.ban), muted: ruleActive(moderation.mute) });
+  } catch (e) { console.error('[admin] action moderation', e.message); res.status(500).json({ err: 'Impossible d’enregistrer l’action' }); }
+});
+/* passe premium payé hors Stripe (ticket Discord) : activé ou retiré à la main */
+app.post('/api/admin/players/:id/pass', adminAuth, async (req, res) => {
+  const id = String(req.params.id || ''), action = String(req.body && req.body.action || '');
+  const user = USER_BY_ID.get(id);
+  if (!user) return res.status(404).json({ err: 'Joueur introuvable' });
+  if (!['grant', 'revoke'].includes(action)) return res.status(400).json({ err: 'Action invalide' });
+  const note = String(req.body && req.body.note || '').trim().slice(0, 300);
+  try {
+    if (action === 'grant') grantPass(id, PASS_SEASON, { by: 'admin', note });
+    else { const p = 'pay/' + id, d = { ...(DOCS.get(p) || {}) }; delete d[PASS_SEASON]; await writeStoredDoc(p, d); }
+    const audit = { id: crypto.randomUUID(), action: 'pass_' + action, target: id, targetName: user.name, reason: note, at: Date.now() };
+    await writeStoredDoc('admin_audit/' + audit.id, audit);
+    trimStoredPrefix('admin_audit', 1000);
+    res.json({ ok: true, pass: hasPass(id) });
+  } catch (e) { console.error('[admin] passe premium', e.message); res.status(500).json({ err: 'Impossible d’enregistrer le changement' }); }
+});
+app.get('/api/admin/market-audit', adminAuth, (req, res) => {
+  const trades = [...DOCS].filter(([p]) => p.startsWith('market_audit/')).map(([p, trade]) => ({
+    ...trade, id: p.slice('market_audit/'.length),
+    sellerName: USER_BY_ID.get(trade.sellerId)?.name || trade.sellerId,
+    buyerName: USER_BY_ID.get(trade.buyerId)?.name || trade.buyerId,
+    playerAName: USER_BY_ID.get(trade.playerAId)?.name || trade.playerAId,
+    playerBName: USER_BY_ID.get(trade.playerBId)?.name || trade.playerBId
+  })).sort((a, b) => b.at - a.at).slice(0, 500);
+  res.json({ trades });
+});
+app.patch('/api/admin/market-audit/:id', adminAuth, async (req, res) => {
+  const id = String(req.params.id || ''), p = 'market_audit/' + id, trade = DOCS.get(p);
+  if (!trade) return res.status(404).json({ err: 'Échange introuvable' });
+  const flagged = typeof (req.body && req.body.flagged) === 'boolean' ? req.body.flagged : trade.flagged;
+  const updated = { ...trade, flagged, reviewed: true, reviewNote: String(req.body && req.body.note || '').trim().slice(0, 300), reviewedAt: Date.now() };
+  try {
+    await writeStoredDoc(p, updated);
+    const audit = { id: crypto.randomUUID(), action: 'review_trade', target: id, reason: updated.reviewNote, at: Date.now() };
+    await writeStoredDoc('admin_audit/' + audit.id, audit);
+    trimStoredPrefix('admin_audit', 1000);
+    res.json({ ok: true });
+  } catch (e) { console.error('[admin] revue échange', e.message); res.status(500).json({ err: 'Impossible d’enregistrer la revue' }); }
+});
+app.post('/api/admin/discord-test', adminAuth, async (req, res) => {
+  if (!DISCORD_WH) return res.json({ ok: false, msg: 'La variable DISCORD_WEBHOOK_URL n’est pas définie sur le serveur (fly secrets set DISCORD_WEBHOOK_URL=…).' });
+  try {
+    const r = await fetch(DISCORD_WH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'Lost Horizon · Bugs', allowed_mentions: { parse: [] }, content: '✅ Test depuis le panel admin : les signalements arriveront ici.' }) });
+    const body = (await r.text()).slice(0, 300);
+    const hint = r.status === 401 || r.status === 404 ? ' Le webhook n’existe plus ou le lien est faux : recrée-le dans Discord et remets le lien avec fly secrets set.' : r.status === 429 ? ' Discord limite les envois : réessaie dans une minute.' : '';
+    res.json({ ok: r.ok, msg: r.ok ? 'Message de test envoyé : regarde ton salon Discord.' : 'Discord a répondu ' + r.status + '.' + hint + (body ? ' (' + body + ')' : '') });
+  } catch (e) { res.json({ ok: false, msg: 'Le serveur n’arrive pas à joindre Discord : ' + e.message }); }
+});
+app.get('/api/admin/actions', adminAuth, (req, res) => {
+  const actions = [...DOCS].filter(([p]) => p.startsWith('admin_audit/')).map(([, action]) => action)
+    .sort((a, b) => b.at - a.at).slice(0, 500);
+  res.json({ actions });
+});
 /* signalements de bugs (alpha) */
 const bugT = new Map();
 app.post('/api/bug', async (req, res) => {
@@ -247,11 +465,7 @@ app.post('/api/bug', async (req, res) => {
   }
   res.json({ ok: true, discord });
 });
-app.get('/api/bugs', (req, res) => {
-  if (!ADMIN_KEY || req.query.key !== ADMIN_KEY) return res.status(403).send('interdit');
-  const L = [...DOCS].filter(([k]) => k.startsWith('bug/')).map(([k, v]) => v).sort((a, b) => b.at - a.at).slice(0, 300);
-  res.type('html').send('<meta charset="utf-8"><title>Bugs</title><style>body{font-family:sans-serif;max-width:900px;margin:20px auto}div{border-bottom:1px solid #ccc;padding:8px 0}small{color:#666}</style><h1>Signalements (' + L.length + ')</h1>' + L.map(b => '<div><b>[' + b.cat.replace(/</g, '&lt;') + '] ' + b.name.replace(/</g, '&lt;') + '</b> <small>' + new Date(b.at).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }) + '</small><p>' + b.text.replace(/</g, '&lt;').replace(/\n/g, '<br>') + '</p><small>' + b.ctx.replace(/</g, '&lt;') + '</small></div>').join(''));
-});
+app.get('/api/bugs', (req, res) => res.redirect('/admin'));
 const tries = new Map();
 app.post('/api/login', (req, res) => {
   const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress, t = tries.get(ip) || { n: 0, at: Date.now() };
@@ -267,11 +481,13 @@ app.post('/api/login', (req, res) => {
     if (hashPass(pass, u.salt) !== u.hash) return res.status(401).json({ err: 'Mot de passe incorrect pour ce pseudo' });
   } else {
     const salt = crypto.randomBytes(16).toString('hex');
-    u = { id: 'u' + crypto.randomBytes(8).toString('hex'), name, lname, salt, hash: hashPass(pass, salt) };
+    u = { id: 'u' + crypto.randomBytes(8).toString('hex'), name, lname, salt, hash: hashPass(pass, salt), created: Date.now() };
     addUser(u);
-    if (pool) pool.query('INSERT INTO users(lname,id,name,salt,hash,created) VALUES($1,$2,$3,$4,$5,$6)', [lname, u.id, name, u.salt, u.hash, Date.now()]).catch(e => console.error(e.message));
+    if (pool) pool.query('INSERT INTO users(lname,id,name,salt,hash,created) VALUES($1,$2,$3,$4,$5,$6)', [lname, u.id, name, u.salt, u.hash, u.created]).catch(e => console.error(e.message));
     else saveLocal();
   }
+  const ban = moderationFor(u.id).ban;
+  if (ruleActive(ban)) return res.status(403).json({ err: 'Compte banni' + (ban.reason ? ' : ' + ban.reason : '') });
   res.json({ token: sign(u.id), id: u.id, name: u.name });
 });
 
@@ -281,11 +497,16 @@ wss.on('connection', (ws, req) => {
   const tok = new URL(req.url, 'http://x').searchParams.get('token');
   const user = verifyToken(tok);
   if (!user) { send(ws, { t: 'auth', ok: false }); return ws.close(); }
+  const moderation = moderationFor(user.id);
+  if (ruleActive(moderation.ban)) {
+    send(ws, { t: 'auth', ok: false, err: 'Compte banni' + (moderation.ban.reason ? ' : ' + moderation.ban.reason : '') });
+    return ws.close(4003, 'banned');
+  }
   // une seule session par compte : l'ancienne connexion (autre onglet, autre appareil, connexion fantôme) est fermée
   for (const [w, o] of PEERS) if (o.by === user.id && w !== ws) { try { send(w, { t: 'kicked' }); w.close(4000, 'replaced'); } catch (e) {} PEERS.delete(w); SUBS.delete(w); }
   const me = { peer: 'p' + crypto.randomBytes(6).toString('hex'), by: user.id, presence: {} };
   PEERS.set(ws, me); SUBS.set(ws, new Map()); peersDirty = true;
-  send(ws, { t: 'auth', ok: true, id: user.id, name: user.name, peer: me.peer });
+  send(ws, { t: 'auth', ok: true, id: user.id, name: user.name, peer: me.peer, banned: false, muted: ruleActive(moderation.mute), mute: moderation.mute });
   let budget = 60, last = Date.now(); // limite de messages : ~60 par seconde
   ws.on('message', raw => {
     const now = Date.now(); budget = Math.min(120, budget + (now - last) * 0.06); last = now;
@@ -295,8 +516,14 @@ wss.on('connection', (ws, req) => {
     const p = typeof m.path === 'string' ? m.path.slice(0, 200) : '';
     switch (m.t) {
       case 'presence': {
-        if (m.v && typeof m.v === 'object' && !Array.isArray(m.v) && JSON.stringify(m.v).length < 24000) { me.presence = m.v; peersDirty = true; } // remplace (le jeu envoie toujours l'état complet)
-        return reply({ ok: true });
+        const mute = moderationFor(user.id).mute, muted = ruleActive(mute);
+        if (m.v && typeof m.v === 'object' && !Array.isArray(m.v) && JSON.stringify(m.v).length < 24000) {
+          me.presence = { ...m.v };
+          if (muted) delete me.presence.m;
+          recordPeerTrade(me, Date.now());
+          peersDirty = true;
+        }
+        return reply({ ok: true, muted, mute });
       }
       case 'emit': {
         const topic = String(m.topic || '').slice(0, 20);
@@ -309,14 +536,29 @@ wss.on('connection', (ws, req) => {
       case 'get': if (PRIV(p)) return reply({ ok: false, err: 'not_granted' }); return reply({ ok: true, exists: DOCS.has(p), data: DOCS.get(p) ?? null });
       case 'set': case 'update': {
         if (!canWrite(user, p)) return reply({ ok: false, err: 'not_granted' });
-        const v = m.t === 'update' ? { ...(DOCS.get(p) || {}), ...(m.v || {}) } : m.v;
+        let v = m.t === 'update' ? { ...(DOCS.get(p) || {}), ...(m.v || {}) } : m.v;
         if (!v || typeof v !== 'object' || JSON.stringify(v).length > MAXDOC) return reply({ ok: false, err: 'invalid' });
+        if (p.startsWith('market/')) {
+          const previous = DOCS.get(p);
+          if (m.t === 'set') {
+            if (previous || v.s !== user.id) return reply({ ok: false, err: 'not_granted' });
+          } else {
+            if (!previous || previous.st !== 'o' || !m.v || m.v.st !== 's' || previous.s === user.id) return reply({ ok: false, err: 'not_granted' });
+            const soldAt = Date.now();
+            v = { ...previous, st: 's', by: user.id, bn: String(m.v.bn || user.name).slice(0, 40), bt: soldAt };
+            recordMarketTrade(p.slice(7), previous, user, soldAt);
+          }
+        }
         if (p.startsWith('scores/') && !checkScore(user, DOCS.get(p), v)) return reply({ ok: false, err: 'rejected' });
         DOCS.set(p, v); persist(p, v); markDirty(p);
         return reply({ ok: true });
       }
       case 'delete': {
         if (!canWrite(user, p)) return reply({ ok: false, err: 'not_granted' });
+        if (p.startsWith('market/')) {
+          const listing = DOCS.get(p);
+          if (!listing || listing.s !== user.id) return reply({ ok: false, err: 'not_granted' });
+        }
         DOCS.delete(p); persist(p, undefined); markDirty(p);
         return reply({ ok: true });
       }

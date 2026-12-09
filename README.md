@@ -18,7 +18,7 @@ Dans un terminal, place-toi dans le dossier `lost-horizon`, puis :
    puis `fly postgres attach lost-horizon-db`
    La commande `attach` crée toute seule la variable `DATABASE_URL`. Tu peux aussi utiliser une autre base Postgres (Neon, Supabase…) : mets alors son adresse avec `fly secrets set DATABASE_URL=…`.
 3. Les secrets (remplace les valeurs) :
-   `fly secrets set SECRET=une-longue-phrase-secrete-au-hasard ADMIN_KEY=ton-mot-de-passe-admin PUBLIC_URL=https://ton-app.fly.dev DISCORD_WEBHOOK_URL=ton-lien-de-webhook`
+   `fly secrets set SECRET=une-longue-phrase-secrete-au-hasard ADMIN_KEY=une-cle-admin-longue-et-aleatoire PUBLIC_URL=https://ton-app.fly.dev DISCORD_WEBHOOK_URL=ton-lien-de-webhook`
 4. `fly deploy`
 5. **Important** : `fly scale count 1`
    Le serveur garde les joueurs en mémoire : il doit tourner sur **une seule machine**, sinon les joueurs ne se voient pas entre eux.
@@ -29,10 +29,11 @@ Le jeu est en ligne sur `https://ton-app.fly.dev`.
 Remplace les fichiers par ceux du nouveau zip, puis `fly deploy`. Les sauvegardes sont dans Postgres : elles restent.
 Voir ce qui se passe sur le serveur : `fly logs`
 
-## 4. Signalements de bugs
-- Dans ton salon Discord si `DISCORD_WEBHOOK_URL` est défini et valide. Les signalements fonctionnent aussi sans connexion (limite : un signalement toutes les 30 secondes par utilisateur ou adresse IP). Le bouton confirme si Discord a bien accepté le signalement ; en cas d’échec, vérifie la variable avec `fly secrets list` (sans afficher ni partager sa valeur) et consulte `fly logs`.
-- Sur la page `https://ton-app.fly.dev/api/bugs?key=TON_ADMIN_KEY`
-- Dans `fly logs` (lignes `[bug]`).
+## 4. Panel d’administration et signalements
+- Ouvre `https://ton-app.fly.dev/admin` et saisis la valeur de `ADMIN_KEY`. Elle est envoyée dans un en-tête HTTPS, jamais dans l’URL.
+- Le panel permet de traiter les signalements, rechercher les joueurs, bannir/débannir, muter/démuter le chat, consulter les échanges et garder un journal des actions.
+- Les échanges directs et ceux du marché sont enregistrés après le déploiement du suivi. Les montants élevés (100 000 pièces ou plus) et les échanges répétés entre deux joueurs en une heure sont signalés pour vérification manuelle ; aucune sanction n’est automatique.
+- Les signalements sont aussi envoyés dans Discord si `DISCORD_WEBHOOK_URL` est défini et valide. Les signalements fonctionnent sans connexion (limite : un par 30 secondes et adresse IP). En cas d’échec Discord, vérifie le secret avec `fly secrets list` (ne partage pas sa valeur) et consulte `fly logs`.
 
 Ne mets jamais le lien du webhook ni tes clés dans le code ou sur GitHub : seulement avec `fly secrets set`.
 

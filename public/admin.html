@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Administration · Lost Horizon</title>
+  <style>
+    :root{color-scheme:dark;font:15px system-ui,sans-serif;background:#15120f;color:#f5ead3}
+    *{box-sizing:border-box}
+    body{margin:0}
+    button,input,select,textarea{font:inherit}
+    button{cursor:pointer;background:#6c471f;color:#fff0c8;border:1px solid #bd8737;border-radius:4px;padding:7px 10px}
+    button:hover{background:#855a28}
+    input,select,textarea{background:#241c15;color:#fff0c8;border:1px solid #705431;border-radius:4px;padding:8px}
+    .wrap{max-width:1100px;margin:0 auto;padding:20px}
+    #login{max-width:420px;margin:12vh auto;padding:24px;background:#241c15;border:2px solid #bd8737;border-radius:8px}
+    #login h1{margin-top:0}
+    #login form{display:grid;gap:12px}
+    header{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #705431;padding-bottom:12px}
+    h1,h2,h3{color:#ffd36b}
+    .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+    .tabs button[aria-selected="true"]{background:#bd8737;color:#20160c}
+    .tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+    .tools input{min-width:220px}
+    .card{background:#211a14;border:1px solid #594329;border-radius:6px;padding:14px;margin:10px 0}
+    .cardhead{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+    .muted{color:#c8b99c;font-size:13px}
+    .bad{color:#ff998b}
+    .good{color:#a7e89a}
+    .flag{color:#ffd36b;font-weight:700}
+    .rowactions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+    .reason{width:min(420px,100%)}
+    .error{color:#ff998b;min-height:1.4em}
+    .empty{color:#c8b99c;padding:20px 0}
+    .pill{display:inline-block;background:#49351e;border-radius:99px;padding:2px 8px;margin-right:5px;font-size:12px}
+    [hidden]{display:none!important}
+    @media(max-width:600px){.wrap{padding:12px}.cardhead{display:block}.tools>*{width:100%}}
+  </style>
+</head>
+<body>
+  <main id="login" class="wrap">
+    <h1>Administration</h1>
+    <p class="muted">Entre la clé ADMIN_KEY. Elle reste uniquement dans cet onglet et n’apparaît pas dans l’URL.</p>
+    <form id="loginForm">
+      <input id="adminKey" type="password" autocomplete="current-password" required aria-label="Clé admin">
+      <button>Ouvrir le panel</button>
+      <div id="loginError" class="error" role="status"></div>
+    </form>
+  </main>
+  <main id="app" class="wrap" hidden>
+    <header>
+      <div><h1>Lost Horizon · Admin</h1><span class="muted">Actions et signalements enregistrés sur le serveur.</span></div>
+      <button id="logout" type="button">Déconnexion</button>
+    </header>
+    <nav class="tabs" aria-label="Sections admin">
+      <button type="button" data-tab="bugs" aria-selected="true">Signalements</button>
+      <button type="button" data-tab="players" aria-selected="false">Joueurs</button>
+      <button type="button" data-tab="trades" aria-selected="false">Échanges</button>
+      <button type="button" data-tab="actions" aria-selected="false">Journal admin</button>
+    </nav>
+    <div id="panelError" class="error" role="status"></div>
+    <section id="bugs"></section>
+    <section id="players" hidden></section>
+    <section id="trades" hidden></section>
+    <section id="actions" hidden></section>
+  </main>
+  <script>
+    (function(){
+      const $=s=>document.querySelector(s), keyName='lhAdminKey';
+      let key=sessionStorage.getItem(keyName)||'';
+      const error=(s,m)=>{s.textContent=m||''};
+      const api=async(path,options)=>{
+        const headers=Object.assign({'X-Admin-Key':key},options&&options.body?{'Content-Type':'application/json'}:{},options&&options.headers||{});
+        const r=await fetch(path,Object.assign({},options||{},{headers}));
+        let data={};try{data=await r.json()}catch(e){}
+        if(!r.ok)throw new Error(data.err||('Erreur HTTP '+r.status));
+        return data;
+      };
+      const date=t=>t?new Date(t).toLocaleString('fr-FR'):'—';
+      const el=(tag,text,cls)=>{const x=document.createElement(tag);if(text!=null)x.textContent=text;if(cls)x.className=cls;return x};
+      const card=()=>el('article',null,'card');
+      const btn=(text,action)=>{const b=el('button',text);b.type='button';b.addEventListener('click',action);return b};
+      function showApp(){ $('#login').hidden=true;$('#app').hidden=false;load('bugs'); }
+      async function verify(){
+        try{await api('/api/admin/bugs');sessionStorage.setItem(keyName,key);error($('#loginError'),'');showApp();return true}
+        catch(e){error($('#loginError'),e.message);return false}
+      }
+      $('#loginForm').addEventListener('submit',async e=>{e.preventDefault();key=$('#adminKey').value;await verify()});
+      $('#logout').addEventListener('click',()=>{sessionStorage.removeItem(keyName);key='';$('#adminKey').value='';$('#app').hidden=true;$('#login').hidden=false});
+      document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{
+        document.querySelectorAll('[data-tab]').forEach(x=>x.setAttribute('aria-selected',String(x===b)));
+        document.querySelectorAll('#app section').forEach(x=>x.hidden=x.id!==b.dataset.tab);
+        load(b.dataset.tab);
+      }));
+      async function load(tab){
+        error($('#panelError'),'');
+        try{
+          if(tab==='bugs')await loadBugs();
+          if(tab==='players')await loadPlayers();
+          if(tab==='trades')await loadTrades();
+          if(tab==='actions')await loadActions();
+        }catch(e){error($('#panelError'),e.message)}
+      }
+      async function loadBugs(){
+        const {reports}=await api('/api/admin/bugs'),root=$('#bugs'),tst=el('p','','muted');root.replaceChildren(el('h2','Signalements ('+reports.length+')'),btn('Tester Discord',async()=>{tst.textContent='Envoi…';try{const r=await api('/api/admin/discord-test',{method:'POST',body:'{}'});tst.textContent=r.msg;tst.className=r.ok?'good':'bad'}catch(e){tst.textContent=e.message;tst.className='bad'}}),tst);
+        if(!reports.length)root.append(el('p','Aucun signalement.','empty'));
+        for(const r of reports){
+          const c=card(),head=el('div',null,'cardhead'),title=el('div'),select=document.createElement('select');
+          title.append(el('strong','['+r.cat+'] '+r.name+' · '+date(r.at)),el('div','Statut : '+r.status,'muted'));
+          for(const [value,label] of [['open','À traiter'],['resolved','Résolu'],['ignored','Ignoré']]){const o=el('option',label);o.value=value;o.selected=value===r.status;select.append(o)}
+          const save=btn('Enregistrer',async()=>{try{await api('/api/admin/bugs/'+encodeURIComponent(r.id),{method:'PATCH',body:JSON.stringify({status:select.value})});await loadBugs()}catch(e){error($('#panelError'),e.message)}});
+          head.append(title,select);c.append(head,el('p',r.text),el('p','Contexte : '+(r.ctx||'—'),'muted'),save);root.append(c);
+        }
+      }
+      function moderationForm(){
+        const tools=el('div',null,'tools'),reason=document.createElement('input'),duration=document.createElement('select');
+        reason.placeholder='Motif obligatoire pour bannir ou muter';reason.maxLength=300;reason.className='reason';
+        for(const [v,label] of [['3600000','1 heure'],['86400000','24 heures'],['604800000','7 jours'],['0','Permanent']]){const o=el('option',label);o.value=v;duration.append(o)}
+        tools.append(reason,duration);
+        return {tools,reason,duration};
+      }
+      async function loadPlayers(){
+        const root=$('#players'),tools=el('div',null,'tools'),search=document.createElement('input'),find=btn('Rechercher',()=>loadPlayers());
+        search.id='playerSearch';search.placeholder='Pseudo ou identifiant';search.value=$('#playerSearch')?$('#playerSearch').value:'';
+        tools.append(search,find);
+        const form=moderationForm();tools.append(form.tools);
+        const {players}=await api('/api/admin/players?q='+encodeURIComponent(search.value));
+        root.replaceChildren(el('h2','Joueurs ('+players.length+(players.length===300?' ou plus':'')+')'),tools);
+        if(!players.length)root.append(el('p','Aucun joueur trouvé.','empty'));
+        for(const p of players){
+          const c=card(),head=el('div',null,'cardhead'),info=el('div');
+          info.append(el('strong',p.name+(p.pass?' ★ Passe premium':'')),el('div','Niveau '+p.level+' · '+p.coins.toLocaleString('fr-FR')+' pièces · '+p.kills+' éliminations','muted'),el('div','ID : '+p.id+' · Créé : '+date(p.created),'muted'));
+          const status=el('div',(p.banned?'BANNI':'Actif')+' · '+(p.muted?'CHAT MUET':'Chat actif'),p.banned||p.muted?'bad':'good');
+          const controls=el('div',null,'rowactions');
+          controls.append(btn(p.banned?'Lever le bannissement':'Bannir',async()=>{
+            const action=p.banned?'unban':'ban',durationMs=Number(form.duration.value),reason=form.reason.value.trim();
+            if(action==='ban'&&reason.length<3)return error($('#panelError'),'Indique un motif (3 caractères minimum).');
+            if(action==='ban'&&durationMs===0&&!confirm('Bannir définitivement '+p.name+' ?'))return;
+            try{await api('/api/admin/players/'+encodeURIComponent(p.id)+'/moderation',{method:'POST',body:JSON.stringify({action,reason,durationMs})});await loadPlayers()}catch(e){error($('#panelError'),e.message)}
+          }));
+          controls.append(btn(p.muted?'Démuter':'Muter le chat',async()=>{
+            const action=p.muted?'unmute':'mute',durationMs=Number(form.duration.value),reason=form.reason.value.trim();
+            if(action==='mute'&&reason.length<3)return error($('#panelError'),'Indique un motif (3 caractères minimum).');
+            try{await api('/api/admin/players/'+encodeURIComponent(p.id)+'/moderation',{method:'POST',body:JSON.stringify({action,reason,durationMs})});await loadPlayers()}catch(e){error($('#panelError'),e.message)}
+          }));
+          controls.append(btn(p.pass?'Retirer le passe premium':'Donner le passe premium',async()=>{
+            const action=p.pass?'revoke':'grant';
+            if(!confirm((action==='grant'?'Activer le passe premium (Saison en cours) pour ':'Retirer le passe premium de ')+p.name+' ?'))return;
+            try{await api('/api/admin/players/'+encodeURIComponent(p.id)+'/pass',{method:'POST',body:JSON.stringify({action,note:form.reason.value.trim()})});await loadPlayers()}catch(e){error($('#panelError'),e.message)}
+          }));
+          head.append(info,status);c.append(head,controls);root.append(c);
+        }
+      }
+      async function loadTrades(){
+        const {trades}=await api('/api/admin/market-audit'),root=$('#trades');root.replaceChildren(el('h2','Échanges enregistrés ('+trades.length+')'),el('p','Les alertes (montant élevé ou échanges répétés) sont des indices à vérifier, pas des sanctions automatiques.','muted'));
+        if(!trades.length)root.append(el('p','Aucun échange enregistré depuis l’installation du suivi.','empty'));
+        const offerText=o=>Object.entries(o||{}).map(([k,v])=>v+' × '+(k==='coins'?'pièces':k)).join(', ')||'Rien';
+        for(const t of trades){
+          const c=card(),head=el('div',null,'cardhead'),info=el('div');
+          const summary=t.kind==='peer_trade'
+            ?t.playerAName+' ⇄ '+t.playerBName+' · '+offerText(t.offerA)+' ⇄ '+offerText(t.offerB)
+            :t.sellerName+' → '+t.buyerName+' · '+(t.quantity||0)+' × '+(t.item||'objet')+' · '+(t.price||0).toLocaleString('fr-FR')+' pièces'+(t.offeredItem?' · contre '+t.offeredQuantity+' × '+t.offeredItem:'');
+          info.append(el('strong',t.flagged?'⚠ À vérifier':'Échange'),el('div',summary),el('div',date(t.at),'muted'));
+          if(t.flags&&t.flags.length)info.append(el('p',t.flags.join(' · '),'flag'));
+          const note=document.createElement('input');note.className='reason';note.placeholder='Note de vérification';note.maxLength=300;note.value=t.reviewNote||'';
+          const controls=el('div',null,'rowactions');
+          controls.append(btn(t.flagged?'Retirer l’alerte':'Marquer suspect',async()=>saveTrade(t,note,!t.flagged)));
+          controls.append(btn(t.reviewed?'Enregistré':'Enregistrer la revue',async()=>saveTrade(t,note,t.flagged)));
+          head.append(info,el('span',t.reviewed?'Revu':'À revoir','muted'));c.append(head,note,controls);root.append(c);
+        }
+      }
+      async function saveTrade(t,note,flagged){
+        try{await api('/api/admin/market-audit/'+encodeURIComponent(t.id),{method:'PATCH',body:JSON.stringify({flagged,note:note.value})});await loadTrades()}
+        catch(e){error($('#panelError'),e.message)}
+      }
+      async function loadActions(){
+        const {actions}=await api('/api/admin/actions'),root=$('#actions');root.replaceChildren(el('h2','Journal admin ('+actions.length+')'));
+        if(!actions.length)root.append(el('p','Aucune action enregistrée.','empty'));
+        for(const a of actions){const c=card();c.append(el('strong',a.action),el('div',(a.targetName||a.target||'—')+' · '+date(a.at)),el('p',a.reason||'—','muted'));root.append(c)}
+      }
+      if(key){$('#adminKey').value=key;verify()}
+    })();
+  </script>
+</body>
+</html>
