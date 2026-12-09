@@ -225,21 +225,24 @@ app.post('/api/pass/verify', async (req, res) => {
 /* signalements de bugs (alpha) */
 const bugT = new Map();
 app.post('/api/bug', async (req, res) => {
-  const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
-  const last = bugT.get(u.id) || 0; if (Date.now() - last < 30000) return res.status(429).json({ err: 'Attends 30 s entre deux signalements' });
+  const u = authUser(req);
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  const rateKey = u ? 'user:' + u.id : 'ip:' + ip;
+  const last = bugT.get(rateKey) || 0; if (Date.now() - last < 30000) return res.status(429).json({ err: 'Attends 30 s entre deux signalements' });
   const b = req.body || {}, text = String(b.text || '').trim().slice(0, 1500); if (text.length < 5) return res.status(400).json({ err: 'Décris le problème' });
-  bugT.set(u.id, Date.now());
-  const d = { by: u.id, name: u.name, cat: String(b.cat || 'bug').slice(0, 20), text, ctx: String(b.ctx || '').slice(0, 600), at: Date.now() };
-  const p = 'bug/' + Date.now() + '-' + u.id; DOCS.set(p, d); persist(p, d);
-  console.log('[bug]', d.cat, u.name, '·', text.replace(/\s+/g, ' ').slice(0, 200));
+  bugT.set(rateKey, Date.now());
+  const name = u ? u.name : 'Visiteur';
+  const d = { by: u ? u.id : null, name, cat: String(b.cat || 'bug').slice(0, 20), text, ctx: String(b.ctx || '').slice(0, 600), at: Date.now() };
+  const p = 'bug/' + Date.now() + '-' + (u ? u.id : crypto.randomUUID()); DOCS.set(p, d); persist(p, d);
+  console.log('[bug]', d.cat, name, '·', text.replace(/\s+/g, ' ').slice(0, 200));
   let discord = false;
   if (DISCORD_WH) {
     const C = { bug: ['🐞 Bug', 0xd6492f], equil: ['⚖ Équilibrage', 0xf2c230], idee: ['💡 Idée', 0x5ab0ff] }[d.cat] || ['🐞 Bug', 0xd6492f];
     try {
       const r = await fetch(DISCORD_WH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'Lost Horizon · Bugs', allowed_mentions: { parse: [] },
-        embeds: [{ title: C[0] + ' · ' + u.name, description: text.slice(0, 1500), color: C[1], footer: { text: d.ctx.slice(0, 300) }, timestamp: new Date(d.at).toISOString() }] }) });
+        embeds: [{ title: C[0] + ' · ' + name, description: text.slice(0, 1500), color: C[1], footer: { text: d.ctx.slice(0, 300) }, timestamp: new Date(d.at).toISOString() }] }) });
       if (!r.ok) console.error('[discord]', r.status, (await r.text()).slice(0, 500));
-      else { discord = true; console.log('[discord] signalement transmis', d.cat, u.name); }
+      else { discord = true; console.log('[discord] signalement transmis', d.cat, name); }
     } catch (e) { console.error('[discord]', e.message); }
   }
   res.json({ ok: true, discord });
