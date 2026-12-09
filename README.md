@@ -52,7 +52,7 @@ Si des joueurs avaient déjà des comptes sur Render, copie la base avant de sup
 (le mot de passe et le nom de la base s’affichent lors de `fly postgres attach`). Sinon, tout le monde repart de zéro, ce qui est normal pour une alpha.
 
 ## 7. Tester sur ton ordinateur (facultatif)
-Node.js 20 ou plus, puis dans le dossier : `npm install` et `npm start`, et ouvre http://localhost:3000. Sans base de données, les sauvegardes vont dans `data.json`.
+Node.js 20 ou plus, puis dans le dossier : `npm install` et `npm start`, et ouvre http://localhost:8080. Sans base de données, les sauvegardes vont dans `data.json`.
 
 ## Ce que fait le serveur
 - Comptes joueurs (mot de passe chiffré avec scrypt, jeton signé), une seule session par compte.
