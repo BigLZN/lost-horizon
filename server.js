@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 8080; // Fly.io attend le port 8080 par défaut
 const SECRET = process.env.SECRET || 'dev-secret-change-me';
 if (!process.env.SECRET) console.warn('⚠ Variable SECRET absente : définis-la (fly secrets set SECRET=…) sinon les jetons de connexion ne sont pas sûrs');
 const DBURL = process.env.DATABASE_URL || '';
@@ -334,4 +334,4 @@ wss.on('connection', (ws, req) => {
 setInterval(() => { for (const ws of wss.clients) { if (ws.isAlive === false) { try { ws.terminate(); } catch (e) {} continue; } ws.isAlive = false; try { ws.ping(); } catch (e) {} } }, 25000);
 wss.on('connection', ws => { ws.isAlive = true; ws.on('pong', () => { ws.isAlive = true; }); });
 
-initStore().then(() => server.listen(PORT, () => console.log('Lost Horizon en ligne sur le port ' + PORT)));
+initStore().then(() => server.listen(PORT, '0.0.0.0', () => console.log('Lost Horizon en ligne sur 0.0.0.0:' + PORT)));
