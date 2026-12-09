@@ -7,12 +7,17 @@ const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 
-const PORT = process.env.PORT || 8080;
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`Server listening on ${PORT}`);
-});
+const PORT = process.env.PORT || 3000;
 const SECRET = process.env.SECRET || 'dev-secret-change-me';
+if (!process.env.SECRET) console.warn('⚠ Variable SECRET absente : définis-la (fly secrets set SECRET=…) sinon les jetons de connexion ne sont pas sûrs');
 const DBURL = process.env.DATABASE_URL || '';
+const STRIPE_KEY = process.env.STRIPE_SECRET_KEY || '';      // clé secrète Stripe (sk_live_… ou sk_test_…)
+const STRIPE_WH = process.env.STRIPE_WEBHOOK_SECRET || '';   // facultatif : secret du webhook (whsec_…)
+const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, ''); // ex. https://lost-horizon.onrender.com
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const DISCORD_WH = process.env.DISCORD_WEBHOOK_URL || ''; // salon Discord qui reçoit les signalements de bugs
+const PASS_PRICE = 499; // 4,99 € en centimes
+const PASS_SEASON = 's1';
 
 /* ---------- stockage : tout en mémoire, écrit dans Postgres (ou data.json en local) ---------- */
 const DOCS = new Map(); // "col/id" -> objet
@@ -23,7 +28,8 @@ let pool = null;
 async function initStore() {
   if (DBURL) {
     const { Pool } = require('pg');
-    pool = new Pool({ connectionString: DBURL, ssl: DBURL.includes('localhost') ? false : { rejectUnauthorized: false } });
+    const noSsl = /localhost|127\.0\.0\.1|\.flycast|\.internal|sslmode=disable/.test(DBURL) || process.env.PGSSL === 'off';
+    pool = new Pool({ connectionString: DBURL, ssl: noSsl ? false : { rejectUnauthorized: false } });
     await pool.query('CREATE TABLE IF NOT EXISTS docs (path TEXT PRIMARY KEY, data JSONB NOT NULL, updated BIGINT NOT NULL)');
     await pool.query('CREATE TABLE IF NOT EXISTS users (lname TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, salt TEXT NOT NULL, hash TEXT NOT NULL, created BIGINT NOT NULL)');
     for (const r of (await pool.query('SELECT path,data FROM docs')).rows) DOCS.set(r.path, r.data);
@@ -47,6 +53,23 @@ async function persist(p, v) {
     if (v === undefined) await pool.query('DELETE FROM docs WHERE path=$1', [p]);
     else await pool.query('INSERT INTO docs(path,data,updated) VALUES($1,$2,$3) ON CONFLICT(path) DO UPDATE SET data=$2, updated=$3', [p, v, Date.now()]);
   } catch (e) { console.error('persist', p, e.message); }
+}
+
+/* ---------- achats (passe premium) : gardés côté serveur, jamais modifiables par le jeu ---------- */
+const PRIV = p => /^(pay|bug)\//.test(p || '') || /^(pay|bug)$/.test(p || '');
+const hasPass = (uid, season = PASS_SEASON) => { const d = DOCS.get('pay/' + uid); return !!(d && d[season]); };
+function grantPass(uid, season, info) {
+  if (!USER_BY_ID.get(uid)) return false;
+  const p = 'pay/' + uid, d = { ...(DOCS.get(p) || {}) };
+  if (d[season]) return true;
+  d[season] = { at: Date.now(), ...info };
+  DOCS.set(p, d); persist(p, d);
+  console.log('[achat] passe premium', season, USER_BY_ID.get(uid).name, info && info.sid);
+  return true;
+}
+async function stripe(method, url, form) {
+  const r = await fetch((process.env.STRIPE_API_BASE || 'https://api.stripe.com/v1/') + url, { method, headers: { Authorization: 'Bearer ' + STRIPE_KEY, 'Content-Type': 'application/x-www-form-urlencoded' }, body: form ? new URLSearchParams(form).toString() : undefined });
+  const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || 'Stripe ' + r.status); return j;
 }
 
 /* ---------- comptes ---------- */
@@ -82,6 +105,8 @@ function checkScore(user, prev, next) {
   if (n(next.lvl) > 500 || n(next.coins) > 5e7 || n(next.tot) > 5e8 || n(next.kills) > 1e6) return reject(user, 'plafond', { lvl: next.lvl, coins: next.coins });
   if (n(next.cbd) > 24000 || n(next.fcs) > 9000 || n(next.pxp) > 200000 || n(next.wk) > 1e5) return reject(user, 'événements', { cbd: next.cbd, fcs: next.fcs, pxp: next.pxp });
   if (n(next.coins) < 0 || n(next.tot) < 0) return reject(user, 'négatif');
+  // le passe premium ne s'active que s'il a été payé (ou s'il était déjà actif avant la vente en euros)
+  if (next.bp && typeof next.bp === 'object' && next.bp.pr && !(prev && prev.bp && prev.bp.pr) && !hasPass(user.id, next.bp.s || PASS_SEASON)) next.bp.pr = 0;
   if (!prev) return !(n(next.coins) > 20000 || n(next.lvl) > 5 || n(next.tot) > 20000) || reject(user, 'nouveau compte'); // nouveau compte
   const now = Date.now(), last = LASTW.get(user.id) || 0, mins = Math.min(120, Math.max(0.25, (now - last) / 60000));
   const dc = n(next.coins) - n(prev.coins), dl = n(next.lvl) - n(prev.lvl), dt = n(next.tot) - n(prev.tot), dk = n(next.kills) - n(prev.kills);
@@ -133,7 +158,7 @@ let peersDirty = false;
 function broadcastPeers() {
   if (!peersDirty) return; peersDirty = false;
   const all = [...PEERS.values()];
-  for (const [ws, me] of PEERS) send(ws, { t: 'peers', peers: all.map(p => ({ peer: p.peer, by: p.by, presence: p.presence, sameTab: p.peer === me.peer })) });
+  for (const [ws, me] of PEERS) send(ws, { t: 'peers', peers: all.map(p => ({ peer: p.peer, by: p.by, presence: p.presence, sameTab: p.peer === me.peer || p.by === me.by })) });
 }
 setInterval(broadcastPeers, 100);
 
@@ -141,12 +166,84 @@ function send(ws, o) { if (ws.readyState === 1) ws.send(JSON.stringify(o)); }
 
 /* ---------- HTTP ---------- */
 const app = express();
+/* webhook Stripe : corps brut pour vérifier la signature */
+app.post('/api/stripe/webhook', express.raw({ type: '*/*', limit: '200kb' }), (req, res) => {
+  if (!STRIPE_WH) return res.status(400).send('webhook non configuré');
+  const raw = req.body.toString('utf8'), sig = String(req.headers['stripe-signature'] || '');
+  const parts = Object.fromEntries(sig.split(',').map(x => x.split('=')).filter(x => x.length === 2).map(([k, v]) => [k, v]));
+  const t = +parts.t, v1 = sig.split(',').filter(x => x.startsWith('v1=')).map(x => x.slice(3));
+  const exp = crypto.createHmac('sha256', STRIPE_WH).update(t + '.' + raw).digest('hex');
+  if (!t || Math.abs(Date.now() / 1000 - t) > 600 || !v1.some(v => v.length === exp.length && crypto.timingSafeEqual(Buffer.from(v), Buffer.from(exp)))) return res.status(400).send('signature invalide');
+  let ev; try { ev = JSON.parse(raw); } catch (e) { return res.status(400).send('json'); }
+  if (ev.type === 'checkout.session.completed' || ev.type === 'checkout.session.async_payment_succeeded') {
+    const se = ev.data && ev.data.object;
+    if (se && se.payment_status === 'paid' && se.metadata && se.metadata.kind === 'pass') grantPass(se.client_reference_id, se.metadata.season || PASS_SEASON, { sid: se.id, amount: se.amount_total });
+  }
+  res.json({ received: true });
+});
 app.use(express.json({ limit: '20kb' }));
 const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8')
   .replace('<meta charset="utf-8">', '<meta charset="utf-8"><script src="/shim.js"></script>');
 app.get('/', (req, res) => res.type('html').send(page));
 app.get('/shim.js', (req, res) => res.sendFile(path.join(__dirname, 'public', 'shim.js')));
 app.get('/health', (req, res) => res.send('ok'));
+app.get('/cgv', (req, res) => res.sendFile(path.join(__dirname, 'public', 'cgv.html')));
+const authUser = req => verifyToken(String(req.headers.authorization || '').replace(/^Bearer /, ''));
+const baseUrl = req => PUBLIC_URL || ((String(req.headers['x-forwarded-proto'] || '').split(',')[0] || req.protocol || 'https') + '://' + req.headers.host);
+app.get('/api/pass', (req, res) => {
+  const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
+  res.json({ enabled: !!STRIPE_KEY, price: PASS_PRICE, season: PASS_SEASON, owned: hasPass(u.id) });
+});
+app.post('/api/pass/checkout', async (req, res) => {
+  const u = authUser(req); if (!u) return res.status(401).json({ err: 'Connecte-toi d’abord' });
+  if (!STRIPE_KEY) return res.status(503).json({ err: 'Le paiement n’est pas encore ouvert' });
+  if (hasPass(u.id)) return res.json({ owned: true });
+  if (!req.body || req.body.cgv !== true) return res.status(400).json({ err: 'Accepte les conditions de vente' });
+  try {
+    const b = baseUrl(req);
+    const se = await stripe('POST', 'checkout/sessions', {
+      mode: 'payment', 'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': 'eur', 'line_items[0][price_data][unit_amount]': String(PASS_PRICE),
+      'line_items[0][price_data][product_data][name]': 'Lost Horizon : Passe de combat Premium (Saison 1)',
+      'line_items[0][price_data][product_data][description]': 'Ligne premium du passe de combat Saison 1 pour le compte ' + u.name,
+      client_reference_id: u.id, 'metadata[kind]': 'pass', 'metadata[season]': PASS_SEASON, 'metadata[uid]': u.id, 'metadata[name]': u.name,
+      success_url: b + '/?pass=ok&session_id={CHECKOUT_SESSION_ID}', cancel_url: b + '/?pass=cancel', locale: 'fr'
+    });
+    res.json({ url: se.url });
+  } catch (e) { console.error('[stripe]', e.message); res.status(502).json({ err: 'Paiement indisponible pour le moment' }); }
+});
+app.post('/api/pass/verify', async (req, res) => {
+  const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
+  if (hasPass(u.id)) return res.json({ owned: true });
+  const sid = String((req.body && req.body.session_id) || ''); if (!STRIPE_KEY || !/^cs_[A-Za-z0-9_]+$/.test(sid)) return res.status(400).json({ err: 'session' });
+  try {
+    const se = await stripe('GET', 'checkout/sessions/' + encodeURIComponent(sid));
+    if (se.payment_status === 'paid' && se.client_reference_id === u.id && se.metadata && se.metadata.kind === 'pass') { grantPass(u.id, se.metadata.season || PASS_SEASON, { sid: se.id, amount: se.amount_total }); return res.json({ owned: true }); }
+    res.json({ owned: false });
+  } catch (e) { console.error('[stripe]', e.message); res.status(502).json({ err: 'Vérification impossible' }); }
+});
+/* signalements de bugs (alpha) */
+const bugT = new Map();
+app.post('/api/bug', (req, res) => {
+  const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
+  const last = bugT.get(u.id) || 0; if (Date.now() - last < 30000) return res.status(429).json({ err: 'Attends 30 s entre deux signalements' });
+  const b = req.body || {}, text = String(b.text || '').trim().slice(0, 1500); if (text.length < 5) return res.status(400).json({ err: 'Décris le problème' });
+  bugT.set(u.id, Date.now());
+  const d = { by: u.id, name: u.name, cat: String(b.cat || 'bug').slice(0, 20), text, ctx: String(b.ctx || '').slice(0, 600), at: Date.now() };
+  const p = 'bug/' + Date.now() + '-' + u.id; DOCS.set(p, d); persist(p, d);
+  console.log('[bug]', d.cat, u.name, '·', text.replace(/\s+/g, ' ').slice(0, 200));
+  if (DISCORD_WH) {
+    const C = { bug: ['🐞 Bug', 0xd6492f], equil: ['⚖ Équilibrage', 0xf2c230], idee: ['💡 Idée', 0x5ab0ff] }[d.cat] || ['🐞 Bug', 0xd6492f];
+    fetch(DISCORD_WH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'Lost Horizon · Bugs', allowed_mentions: { parse: [] },
+      embeds: [{ title: C[0] + ' · ' + u.name, description: text.slice(0, 1500), color: C[1], footer: { text: d.ctx.slice(0, 300) }, timestamp: new Date(d.at).toISOString() }] }) })
+      .then(r => { if (!r.ok) console.error('[discord]', r.status); }).catch(e => console.error('[discord]', e.message));
+  }
+  res.json({ ok: true });
+});
+app.get('/api/bugs', (req, res) => {
+  if (!ADMIN_KEY || req.query.key !== ADMIN_KEY) return res.status(403).send('interdit');
+  const L = [...DOCS].filter(([k]) => k.startsWith('bug/')).map(([k, v]) => v).sort((a, b) => b.at - a.at).slice(0, 300);
+  res.type('html').send('<meta charset="utf-8"><title>Bugs</title><style>body{font-family:sans-serif;max-width:900px;margin:20px auto}div{border-bottom:1px solid #ccc;padding:8px 0}small{color:#666}</style><h1>Signalements (' + L.length + ')</h1>' + L.map(b => '<div><b>[' + b.cat.replace(/</g, '&lt;') + '] ' + b.name.replace(/</g, '&lt;') + '</b> <small>' + new Date(b.at).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }) + '</small><p>' + b.text.replace(/</g, '&lt;').replace(/\n/g, '<br>') + '</p><small>' + b.ctx.replace(/</g, '&lt;') + '</small></div>').join(''));
+});
 const tries = new Map();
 app.post('/api/login', (req, res) => {
   const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress, t = tries.get(ip) || { n: 0, at: Date.now() };
@@ -176,6 +273,8 @@ wss.on('connection', (ws, req) => {
   const tok = new URL(req.url, 'http://x').searchParams.get('token');
   const user = verifyToken(tok);
   if (!user) { send(ws, { t: 'auth', ok: false }); return ws.close(); }
+  // une seule session par compte : l'ancienne connexion (autre onglet, autre appareil, connexion fantôme) est fermée
+  for (const [w, o] of PEERS) if (o.by === user.id && w !== ws) { try { send(w, { t: 'kicked' }); w.close(4000, 'replaced'); } catch (e) {} PEERS.delete(w); SUBS.delete(w); }
   const me = { peer: 'p' + crypto.randomBytes(6).toString('hex'), by: user.id, presence: {} };
   PEERS.set(ws, me); SUBS.set(ws, new Map()); peersDirty = true;
   send(ws, { t: 'auth', ok: true, id: user.id, name: user.name, peer: me.peer });
@@ -199,7 +298,7 @@ wss.on('connection', (ws, req) => {
         for (const [w, o] of PEERS) if (w !== ws) send(w, { t: 'evt', topic, data: m.data, peer: me.peer, by: me.by });
         return reply({ ok: true });
       }
-      case 'get': return reply({ ok: true, exists: DOCS.has(p), data: DOCS.get(p) ?? null });
+      case 'get': if (PRIV(p)) return reply({ ok: false, err: 'not_granted' }); return reply({ ok: true, exists: DOCS.has(p), data: DOCS.get(p) ?? null });
       case 'set': case 'update': {
         if (!canWrite(user, p)) return reply({ ok: false, err: 'not_granted' });
         const v = m.t === 'update' ? { ...(DOCS.get(p) || {}), ...(m.v || {}) } : m.v;
@@ -216,6 +315,7 @@ wss.on('connection', (ws, req) => {
       case 'acquire': return reply({ ok: true, acquired: canWrite(user, p) && acquire(p, String(m.holder || user.id), +m.ttl) });
       case 'sub': {
         const q = m.doc ? { doc: String(m.doc).slice(0, 200) } : { col: String(m.col || '').slice(0, 40), ob: m.ob ? String(m.ob).slice(0, 40) : '', dir: m.dir === 'desc' ? 'desc' : 'asc', lim: Math.min(500, +m.lim || 500) };
+        if (PRIV(q.doc || q.col)) return;
         SUBS.get(ws).set(m.sid, q);
         send(ws, { t: 'snap', sid: m.sid, ...(q.doc ? { doc: { id: q.doc.split('/')[1], data: DOCS.get(q.doc) } } : { docs: snapshotCol(q) }) });
         return;
@@ -229,5 +329,9 @@ wss.on('connection', (ws, req) => {
   });
   ws.on('close', () => { PEERS.delete(ws); SUBS.delete(ws); peersDirty = true; });
 });
+
+// ping toutes les 25 s : une connexion qui ne répond plus est fermée (sinon elle reste affichée comme un joueur fantôme)
+setInterval(() => { for (const ws of wss.clients) { if (ws.isAlive === false) { try { ws.terminate(); } catch (e) {} continue; } ws.isAlive = false; try { ws.ping(); } catch (e) {} } }, 25000);
+wss.on('connection', ws => { ws.isAlive = true; ws.on('pong', () => { ws.isAlive = true; }); });
 
 initStore().then(() => server.listen(PORT, () => console.log('Lost Horizon en ligne sur le port ' + PORT)));

@@ -2,16 +2,27 @@
 (function () {
   const KEY = 'lh_auth';
   let auth = null; try { auth = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
-  let ws = null, rid = 0, sid = 0, me = null;
+  let ws = null, rid = 0, sid = 0, me = null, kicked = false, reconT = 0;
+  function showKicked() {
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:#120c08e6;font-family:"Pixelify Sans",monospace;color:#f6e9cc;text-align:center;padding:20px';
+    d.innerHTML = '<div style="background:#5b3a22;border:4px solid #25170c;padding:22px 24px;max-width:340px"><h2 style="margin:0 0 8px;color:#ffcf3a">Session ouverte ailleurs</h2><p style="margin:0 0 14px">Ton compte vient de se connecter dans un autre onglet ou sur un autre appareil. Une seule session à la fois.</p><button style="padding:10px 16px;font:inherit;font-size:16px;border:3px solid #25170c;background:#5fae3a;color:#fff;cursor:pointer">Reprendre ici</button></div>';
+    d.querySelector('button').onclick = () => location.reload();
+    (document.body || document.documentElement).appendChild(d);
+  }
   const pending = new Map(), subs = new Map(), peerCbs = [], topicCbs = {};
   let lastPresence = {}, lastPeers = null;
   let readyRes; const ready = new Promise(r => (readyRes = r)); // résout true (en ligne) ou false (hors ligne)
 
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(proto + '://' + location.host + '/ws?token=' + encodeURIComponent(auth.token));
-    ws.onmessage = ev => {
+    if (ws) { try { ws.onclose = null; ws.onmessage = null; ws.close(); } catch (e) {} }
+    const sock = new WebSocket(proto + '://' + location.host + '/ws?token=' + encodeURIComponent(auth.token));
+    ws = sock;
+    sock.onmessage = ev => {
+      if (sock !== ws) return;
       const m = JSON.parse(ev.data);
+      if (m.t === 'kicked') { kicked = true; return; }
       if (m.t === 'auth') {
         if (!m.ok) { localStorage.removeItem(KEY); auth = null; showLogin('Session expirée, reconnecte-toi'); return; }
         me = m; readyRes(true);
@@ -22,7 +33,9 @@
       else if (m.t === 'peers') { lastPeers = m.peers; for (const f of peerCbs) try { f({ peers: m.peers }); } catch (e) { console.error(e); } }
       else if (m.t === 'evt') { for (const f of topicCbs[m.topic] || []) try { f({ data: m.data, peer: m.peer, by: m.by }); } catch (e) { console.error(e); } }
     };
-    ws.onclose = () => { for (const [, p] of pending) p({ ok: false, err: 'offline' }); pending.clear(); if (auth) setTimeout(connect, 2000); };
+    sock.onclose = ev => { if (sock !== ws) return; for (const [, p] of pending) p({ ok: false, err: 'offline' }); pending.clear();
+      if (kicked || (ev && ev.code === 4000)) { showKicked(); return; }
+      if (auth && !reconT) reconT = setTimeout(() => { reconT = 0; connect(); }, 2000); };
   }
   const call = o => new Promise(res => {
     if (!ws || ws.readyState !== 1) return res({ ok: false, err: 'offline' });

@@ -1,37 +1,61 @@
-# Lost Horizon v7.1 : mise en ligne sur Render
+# Lost Horizon v7.8 (alpha) : mise en ligne sur Fly.io
 
-Ce dossier contient le jeu (`public/index.html`), le serveur multijoueur (`server.js`) et la configuration Render (`render.yaml`).
+Ce dossier contient le jeu (`public/index.html`), le serveur multijoueur (`server.js`), la page des conditions de vente (`public/cgv.html`) et la configuration Fly.io (`fly.toml`, `Dockerfile`).
 
-## 1. Mettre le code sur GitHub
-1. Crée un compte sur github.com, puis un dépôt **privé** nommé `lost-horizon` (bouton « New »).
-2. Sur la page du dépôt, clique **« uploading an existing file »**.
-3. Glisse **tout le contenu** du dossier `lost-horizon` : `server.js`, `package.json`, `render.yaml`, `.gitignore`, `README.md` et le dossier `public`. Ne mets pas de dossier `node_modules`.
-4. Clique **« Commit changes »**.
+## 1. Installer l’outil Fly (une seule fois)
+- Windows (PowerShell) : `pwsh -Command "iwr https://fly.io/install.ps1 -useb | iex"`
+- Mac / Linux : `curl -L https://fly.io/install.sh | sh`
 
-## 2. Déployer sur Render
-1. Crée un compte sur render.com et relie-le à GitHub.
-2. Dans le tableau de bord : **New → Blueprint**, puis choisis le dépôt `lost-horizon`.
-3. Render lit `render.yaml` et crée deux choses : le serveur web `lost-horizon` et la base de données `lost-horizon-db`. Clique **Apply**.
-4. Attends la fin du déploiement (2 à 5 minutes). L’adresse du jeu s’affiche en haut du service, du type `https://lost-horizon-xxxx.onrender.com`.
+Puis connecte-toi : `fly auth login`
 
-Si Render refuse un nom d’offre (`plan`) dans `render.yaml`, choisis l’offre directement dans le tableau de bord. Les offres gratuites existent, mais le serveur gratuit s’endort après 15 minutes sans joueur et la base gratuite expire au bout de 30 jours : pour une vraie sortie, prends les offres payantes.
+## 2. Première mise en ligne
+Dans un terminal, place-toi dans le dossier `lost-horizon`, puis :
 
-## 3. Jouer
-Ouvre l’adresse du jeu. Un écran demande un pseudo et un mot de passe : si le pseudo est nouveau, le compte est créé. Le bouton « Jouer hors ligne » lance le mode solo.
+1. `fly launch --no-deploy`
+   Réponds **oui** pour garder le `fly.toml` existant. Choisis un nom d’app (il remplace `lost-horizon` dans `fly.toml`) et la région Paris (`cdg`). Refuse la base de données proposée si tu en crées une à l’étape suivante.
+2. Base de données (obligatoire : sans elle, les sauvegardes sont perdues à chaque redéploiement) :
+   `fly postgres create --name lost-horizon-db --region cdg`
+   puis `fly postgres attach lost-horizon-db`
+   La commande `attach` crée toute seule la variable `DATABASE_URL`. Tu peux aussi utiliser une autre base Postgres (Neon, Supabase…) : mets alors son adresse avec `fly secrets set DATABASE_URL=…`.
+3. Les secrets (remplace les valeurs) :
+   `fly secrets set SECRET=une-longue-phrase-secrete-au-hasard ADMIN_KEY=ton-mot-de-passe-admin PUBLIC_URL=https://ton-app.fly.dev DISCORD_WEBHOOK_URL=ton-lien-de-webhook`
+4. `fly deploy`
+5. **Important** : `fly scale count 1`
+   Le serveur garde les joueurs en mémoire : il doit tourner sur **une seule machine**, sinon les joueurs ne se voient pas entre eux.
 
-## 4. Mettre à jour le jeu
-Remplace `public/index.html` dans GitHub par la nouvelle version (ou modifie `server.js`), puis valide. Render redéploie tout seul. Les sauvegardes sont dans la base Postgres : elles ne sont pas effacées par une mise à jour.
+Le jeu est en ligne sur `https://ton-app.fly.dev`.
 
-## 5. Tester sur ton ordinateur (facultatif)
-Installe Node.js 20 ou plus, puis dans le dossier : `npm install` et `npm start`, et ouvre http://localhost:3000. Sans base de données, les sauvegardes vont dans `data.json`.
+## 3. Mettre à jour le jeu
+Remplace les fichiers par ceux du nouveau zip, puis `fly deploy`. Les sauvegardes sont dans Postgres : elles restent.
+Voir ce qui se passe sur le serveur : `fly logs`
+
+## 4. Signalements de bugs
+- Dans ton salon Discord, si `DISCORD_WEBHOOK_URL` est défini.
+- Sur la page `https://ton-app.fly.dev/api/bugs?key=TON_ADMIN_KEY`
+- Dans `fly logs` (lignes `[bug]`).
+
+Ne mets jamais le lien du webhook ni tes clés dans le code ou sur GitHub : seulement avec `fly secrets set`.
+
+## 5. Vendre le passe premium (4,99 €) avec Stripe
+Le jeu fonctionne sans Stripe : le bouton d’achat affiche alors « le paiement n’est pas encore ouvert ».
+1. Crée un compte sur stripe.com et active-le (identité, IBAN).
+2. Stripe → **Développeurs → Clés API** : copie la **clé secrète** (`sk_test_…` pour tester, `sk_live_…` pour de vrai).
+3. `fly secrets set STRIPE_SECRET_KEY=sk_test_…`
+4. Conseillé : Stripe → **Développeurs → Webhooks → Ajouter un endpoint**, URL `https://ton-app.fly.dev/api/stripe/webhook`, événement `checkout.session.completed`. Puis `fly secrets set STRIPE_WEBHOOK_SECRET=whsec_…`
+5. Teste avec la carte `4242 4242 4242 4242` (date future, n’importe quel code), puis remplace par la clé `sk_live_…`.
+
+**Avant de vendre** : complète `public/cgv.html` (les passages surlignés : ton nom ou ta société, adresse, e-mail, médiateur). Vendre te fait percevoir un revenu : déclare-le (par exemple en micro-entreprise) et renseigne-toi sur la TVA. Ce n’est pas un conseil juridique ni fiscal.
+
+## 6. Tu étais sur Render avant ?
+Si des joueurs avaient déjà des comptes sur Render, copie la base avant de supprimer Render :
+`pg_dump "ADRESSE_EXTERNE_RENDER" > sauvegarde.sql`, puis dans un autre terminal `fly proxy 15432:5432 -a lost-horizon-db` et `psql "postgres://postgres:MOT_DE_PASSE@localhost:15432/NOM_DE_LA_BASE" < sauvegarde.sql`
+(le mot de passe et le nom de la base s’affichent lors de `fly postgres attach`). Sinon, tout le monde repart de zéro, ce qui est normal pour une alpha.
+
+## 7. Tester sur ton ordinateur (facultatif)
+Node.js 20 ou plus, puis dans le dossier : `npm install` et `npm start`, et ouvre http://localhost:3000. Sans base de données, les sauvegardes vont dans `data.json`.
 
 ## Ce que fait le serveur
-- Comptes joueurs (mot de passe chiffré avec scrypt, jeton signé).
+- Comptes joueurs (mot de passe chiffré avec scrypt, jeton signé), une seule session par compte.
 - Temps réel par WebSocket : présence des joueurs, coups, éliminations.
-- Base de données : sauvegardes, bases, coffres, sacoches, drapeaux, marché, classements.
-- Anti-triche : chacun ne peut modifier que sa propre sauvegarde. Les gains de pièces, d’XP, de niveaux et d’éliminations sont limités selon le temps écoulé depuis la dernière sauvegarde, les valeurs impossibles (dégâts du Titan, score de pêche, passe de saison) et les sauvegardes géantes sont refusées, chaque refus est noté dans les logs Render (`[anti-triche]`). Les dégâts envoyés sont plafonnés et le nombre de messages par seconde est limité.
-
-## Limites connues
-- Les sauvegardes faites sur la version Claude ne sont pas transférées : les joueurs repartent de zéro sur cette version.
-- Le serveur ne simule pas le jeu lui-même : un tricheur expérimenté peut encore tricher dans les limites des contrôles ci-dessus.
-- Pas encore de réinitialisation de mot de passe ni de connexion avec Discord.
+- Base de données : sauvegardes, bases, marché, classements, achats, signalements de bugs.
+- Anti-triche : gains limités selon le temps, valeurs impossibles refusées, premium impossible à activer sans paiement, dégâts plafonnés, nombre de messages limité.
