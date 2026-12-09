@@ -30,7 +30,7 @@ Remplace les fichiers par ceux du nouveau zip, puis `fly deploy`. Les sauvegarde
 Voir ce qui se passe sur le serveur : `fly logs`
 
 ## 4. Signalements de bugs
-- Dans ton salon Discord, si `DISCORD_WEBHOOK_URL` est défini.
+- Dans ton salon Discord si `DISCORD_WEBHOOK_URL` est défini et valide. Le bouton confirme si Discord a bien accepté le signalement ; en cas d’échec, vérifie la variable avec `fly secrets list` (sans afficher ni partager sa valeur) et consulte `fly logs`.
 - Sur la page `https://ton-app.fly.dev/api/bugs?key=TON_ADMIN_KEY`
 - Dans `fly logs` (lignes `[bug]`).
 

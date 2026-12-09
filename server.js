@@ -16,6 +16,7 @@ const STRIPE_WH = process.env.STRIPE_WEBHOOK_SECRET || '';   // facultatif : sec
 const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, ''); // ex. https://lost-horizon.onrender.com
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const DISCORD_WH = process.env.DISCORD_WEBHOOK_URL || ''; // salon Discord qui reçoit les signalements de bugs
+if (!DISCORD_WH) console.warn('[discord] DISCORD_WEBHOOK_URL absent : les signalements ne seront pas transmis à Discord');
 const PASS_PRICE = 499; // 4,99 € en centimes
 const PASS_SEASON = 's1';
 
@@ -223,7 +224,7 @@ app.post('/api/pass/verify', async (req, res) => {
 });
 /* signalements de bugs (alpha) */
 const bugT = new Map();
-app.post('/api/bug', (req, res) => {
+app.post('/api/bug', async (req, res) => {
   const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
   const last = bugT.get(u.id) || 0; if (Date.now() - last < 30000) return res.status(429).json({ err: 'Attends 30 s entre deux signalements' });
   const b = req.body || {}, text = String(b.text || '').trim().slice(0, 1500); if (text.length < 5) return res.status(400).json({ err: 'Décris le problème' });
@@ -231,13 +232,17 @@ app.post('/api/bug', (req, res) => {
   const d = { by: u.id, name: u.name, cat: String(b.cat || 'bug').slice(0, 20), text, ctx: String(b.ctx || '').slice(0, 600), at: Date.now() };
   const p = 'bug/' + Date.now() + '-' + u.id; DOCS.set(p, d); persist(p, d);
   console.log('[bug]', d.cat, u.name, '·', text.replace(/\s+/g, ' ').slice(0, 200));
+  let discord = false;
   if (DISCORD_WH) {
     const C = { bug: ['🐞 Bug', 0xd6492f], equil: ['⚖ Équilibrage', 0xf2c230], idee: ['💡 Idée', 0x5ab0ff] }[d.cat] || ['🐞 Bug', 0xd6492f];
-    fetch(DISCORD_WH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'Lost Horizon · Bugs', allowed_mentions: { parse: [] },
-      embeds: [{ title: C[0] + ' · ' + u.name, description: text.slice(0, 1500), color: C[1], footer: { text: d.ctx.slice(0, 300) }, timestamp: new Date(d.at).toISOString() }] }) })
-      .then(r => { if (!r.ok) console.error('[discord]', r.status); }).catch(e => console.error('[discord]', e.message));
+    try {
+      const r = await fetch(DISCORD_WH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'Lost Horizon · Bugs', allowed_mentions: { parse: [] },
+        embeds: [{ title: C[0] + ' · ' + u.name, description: text.slice(0, 1500), color: C[1], footer: { text: d.ctx.slice(0, 300) }, timestamp: new Date(d.at).toISOString() }] }) });
+      if (!r.ok) console.error('[discord]', r.status, (await r.text()).slice(0, 500));
+      else { discord = true; console.log('[discord] signalement transmis', d.cat, u.name); }
+    } catch (e) { console.error('[discord]', e.message); }
   }
-  res.json({ ok: true });
+  res.json({ ok: true, discord });
 });
 app.get('/api/bugs', (req, res) => {
   if (!ADMIN_KEY || req.query.key !== ADMIN_KEY) return res.status(403).send('interdit');
