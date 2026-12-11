@@ -550,7 +550,10 @@ app.post('/api/admin/players/:id/coins', adminAuth, async (req, res) => {
   } catch (e) { console.error('[admin] pièces', e.message); res.status(500).json({ err: 'Impossible d’enregistrer le don' }); }
 });
 app.get('/api/admin/stats', adminAuth, (req, res) => {
-  const now = Date.now(), day = t => new Date(t + 3600000).toISOString().slice(0, 10), days = {};
+  const now = Date.now(), day = t => {
+    const date = new Date(Number(t) + 3600000);
+    return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : '';
+  }, days = {};
   for (let i = 13; i >= 0; i--) days[day(now - i * 864e5)] = 0;
   let total = 0; for (const u of USERS.values()) { total++; const k = u.created ? day(u.created) : ''; if (k in days) days[k]++; }
   const online = new Set([...PEERS.values()].map(p => p.by)), items = {}, src = {}; let pass = 0, revenue = 0, coinsGiven = 0, refs = 0;
