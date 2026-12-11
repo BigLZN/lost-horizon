@@ -326,6 +326,7 @@ const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8
   .replace('<meta charset="utf-8">', '<meta charset="utf-8"><script src="/shim.js"></script>');
 app.get('/', (req, res) => res.type('html').send(page));
 app.get('/shim.js', (req, res) => res.sendFile(path.join(__dirname, 'public', 'shim.js')));
+app.get('/favicon.png', (req, res) => res.sendFile(path.join(__dirname, 'public', 'favicon.png')));
 app.get('/health', (req, res) => res.send('ok'));
 app.get('/cgv', (req, res) => res.sendFile(path.join(__dirname, 'public', 'cgv.html')));
 const authUser = req => {
