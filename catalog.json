@@ -1,0 +1,197 @@
+[
+ {
+  "id": "pk_fond",
+  "kind": "pack",
+  "n": "Pack Fondateur",
+  "eur": "9,99 €",
+  "d": "Thème Fondateur, Phénix, Traînée Braises d’or, Élimination Feu d’artifice, Pseudo Fondateur, Cadre Lauriers, Emblème Fondateur",
+  "skins": []
+ },
+ {
+  "id": "pk_pirate",
+  "kind": "pack",
+  "n": "Pack Pirate",
+  "eur": "4,99 €",
+  "d": "Thème Pirate, Coffre au trésor, Barque pirate, Bélier requin, Tenue Corsaire, Traînée Écume, Perroquet, Emblème Ancre",
+  "skins": [
+   "s_p_corsaire"
+  ]
+ },
+ {
+  "id": "pk_givre",
+  "kind": "pack",
+  "n": "Pack Givre",
+  "eur": "5,99 €",
+  "d": "Thème Givre, Renard polaire, Pingouin, Traînée Flocons, Réapparition Blizzard, Élimination Glace, Pseudo givré, Tenue Polaire",
+  "skins": [
+   "s_p_polaire"
+  ]
+ },
+ {
+  "id": "pk_neon",
+  "kind": "pack",
+  "n": "Pack Néon",
+  "eur": "5,99 €",
+  "d": "Thème Néon, Chat cyber, Mini-robot, Traînée Néon, Élimination Glitch, Pseudo néon, Tenue Cyber",
+  "skins": [
+   "s_p_cyber"
+  ]
+ },
+ {
+  "id": "pk_debut",
+  "kind": "pack",
+  "n": "Pack Débutant",
+  "eur": "1,99 €",
+  "d": "Hérisson, Chat, Traînée Étincelles, Pseudo rose + 5000 pièces",
+  "skins": []
+ },
+ {
+  "id": "c_th_bambou",
+  "kind": "cos",
+  "n": "Thème Bambou",
+  "eur": "2,99 €",
+  "d": "Murs en tiges de bambou, toits assortis."
+ },
+ {
+  "id": "c_th_givre",
+  "kind": "cos",
+  "n": "Thème Givre",
+  "eur": "2,99 €",
+  "d": "Une base prise dans la glace, toits enneigés."
+ },
+ {
+  "id": "c_th_neon",
+  "kind": "cos",
+  "n": "Thème Néon",
+  "eur": "3,99 €",
+  "d": "Murs sombres traversés de néons cyan et rose."
+ },
+ {
+  "id": "c_tr_flam",
+  "kind": "cos",
+  "n": "Traînée Flammes",
+  "eur": "1,99 €",
+  "d": "Le sol brûle derrière toi."
+ },
+ {
+  "id": "c_tr_arc",
+  "kind": "cos",
+  "n": "Traînée Arc-en-ciel",
+  "eur": "2,99 €",
+  "d": "Un sillage multicolore."
+ },
+ {
+  "id": "c_ke_foudre",
+  "kind": "cos",
+  "n": "Élimination Foudre",
+  "eur": "1,99 €",
+  "d": "La foudre frappe ta victime."
+ },
+ {
+  "id": "c_rs_port",
+  "kind": "cos",
+  "n": "Réapparition Portail",
+  "eur": "1,99 €",
+  "d": "Un portail violet s’ouvre à ton retour."
+ },
+ {
+  "id": "c_nc_arc",
+  "kind": "cos",
+  "n": "Pseudo arc-en-ciel",
+  "eur": "2,99 €",
+  "d": "Ton pseudo change de couleur en continu."
+ },
+ {
+  "id": "c_nf_couronne",
+  "kind": "cos",
+  "n": "Cadre Royal",
+  "eur": "1,99 €",
+  "d": "Des couronnes autour de ton pseudo."
+ },
+ {
+  "id": "c_em_couronne",
+  "kind": "cos",
+  "n": "Emblème Couronne",
+  "eur": "1,99 €",
+  "d": "Affiché devant ton nom de clan."
+ },
+ {
+  "id": "c_pet_10",
+  "kind": "cos",
+  "n": "Fantôme",
+  "eur": "1,99 €",
+  "d": "Un petit fantôme pas méchant."
+ },
+ {
+  "id": "c_pet_6",
+  "kind": "cos",
+  "n": "Mini-robot",
+  "eur": "2,99 €",
+  "d": "Un petit robot qui bipe derrière toi."
+ },
+ {
+  "id": "c_pet_7",
+  "kind": "cos",
+  "n": "Dragonnet",
+  "eur": "3,99 €",
+  "d": "Un bébé dragon. Il ne crache pas encore."
+ },
+ {
+  "id": "wm_dragon",
+  "kind": "style",
+  "n": "Écailles de dragon",
+  "eur": "4,99 €",
+  "ix": 15
+ },
+ {
+  "id": "wm_aurora",
+  "kind": "style",
+  "n": "Aurore boréale",
+  "eur": "2,99 €",
+  "ix": 16
+ },
+ {
+  "id": "wm_void",
+  "kind": "style",
+  "n": "Néant absolu",
+  "eur": "3,99 €",
+  "ix": 17
+ },
+ {
+  "id": "wm_gold",
+  "kind": "style",
+  "n": "Roi de l’Horizon",
+  "eur": "9,99 €",
+  "ix": 18
+ },
+ {
+  "id": "s_m_dragon",
+  "kind": "skin",
+  "n": "Écailles de dragon",
+  "eur": "4,99 €"
+ },
+ {
+  "id": "s_m_aurora",
+  "kind": "skin",
+  "n": "Aurore boréale",
+  "eur": "2,99 €"
+ },
+ {
+  "id": "s_m_void",
+  "kind": "skin",
+  "n": "Néant",
+  "eur": "3,99 €"
+ },
+ {
+  "id": "s_m_gold",
+  "kind": "skin",
+  "n": "Roi de l’Horizon",
+  "eur": "9,99 €"
+ },
+ {
+  "id": "c_em_parrain",
+  "kind": "gift",
+  "n": "Emblème Parrain",
+  "d": "Offert quand tu parraines un joueur ou que tu choisis un parrain."
+ }
+]

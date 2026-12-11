@@ -35,7 +35,9 @@
     .pill{display:inline-block;background:#49351e;border-radius:99px;padding:2px 8px;margin-right:5px;font-size:12px}
     [hidden]{display:none!important}
     @media(max-width:600px){.wrap{padding:12px}.cardhead{display:block}.tools>*{width:100%}}
-  </style>
+  .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin:10px 0}.tile{background:#211a14;border:1px solid #594329;border-radius:6px;padding:12px}.tile strong{display:block;font-size:26px}.tile span{font-size:13px;opacity:.75}.bars{display:flex;gap:6px;align-items:flex-end;margin-top:10px;overflow-x:auto}.bar{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:34px;font-size:11px}.bar i{display:block;width:22px;min-height:2px;background:#c8862a;border-radius:3px 3px 0 0}.bar b{font-weight:600}.bar span{opacity:.7}
+    .shop{margin-top:10px;display:grid;gap:10px}.shop fieldset{border:1px solid #8884;border-radius:8px;padding:8px 10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 12px}.shop legend{font-weight:700;padding:0 6px}.shop legend button{font-size:12px;padding:2px 8px;margin-left:4px}.shop label{display:flex;align-items:center;gap:4px;cursor:pointer}
+</style>
 </head>
 <body>
   <main id="login" class="wrap">
@@ -54,12 +56,14 @@
     </header>
     <nav class="tabs" aria-label="Sections admin">
       <button type="button" data-tab="bugs" aria-selected="true">Signalements</button>
+      <button type="button" data-tab="stats" aria-selected="false">Statistiques</button>
       <button type="button" data-tab="players" aria-selected="false">Joueurs</button>
       <button type="button" data-tab="trades" aria-selected="false">Échanges</button>
       <button type="button" data-tab="actions" aria-selected="false">Journal admin</button>
     </nav>
     <div id="panelError" class="error" role="status"></div>
     <section id="bugs"></section>
+    <section id="stats" hidden></section>
     <section id="players" hidden></section>
     <section id="trades" hidden></section>
     <section id="actions" hidden></section>
@@ -97,6 +101,7 @@
         try{
           if(tab==='bugs')await loadBugs();
           if(tab==='players')await loadPlayers();
+          if(tab==='stats')await loadStats();
           if(tab==='trades')await loadTrades();
           if(tab==='actions')await loadActions();
         }catch(e){error($('#panelError'),e.message)}
@@ -119,7 +124,52 @@
         tools.append(reason,duration);
         return {tools,reason,duration};
       }
+      async function loadStats(){
+        const s=await api('/api/admin/stats'),root=$('#stats'),tiles=el('div',null,'tiles');
+        const tile=(v,l)=>{const t=el('div',null,'tile');t.append(el('strong',String(v)),el('span',l));return t};
+        const sold=s.items.reduce((a,x)=>a+x.count,0);
+        tiles.append(tile(s.online,'en ligne maintenant'),tile(s.total,'comptes créés'),tile(Object.values(s.signups).slice(-1)[0],'inscriptions aujourd’hui'),tile(s.pass,'passes premium'),tile(sold,'packs et cosmétiques'),tile((s.stripeCents/100).toLocaleString('fr-FR',{minimumFractionDigits:2})+' €','encaissé par carte'),tile(s.referrals,'parrainages'),tile(s.coinsGiven.toLocaleString('fr-FR'),'pièces offertes'),tile(s.bases,'bases et coffres enregistrés'));
+        root.replaceChildren(el('h2','Statistiques'),tiles);
+        root.append(el('p','En ligne : '+(s.onlineNames.length?s.onlineNames.join(', '):'personne'),'muted'));
+        const c=card(),max=Math.max(1,...Object.values(s.signups));c.append(el('strong','Inscriptions par jour (14 jours)'));
+        const bars=el('div',null,'bars');for(const [d,n] of Object.entries(s.signups)){const b=el('div',null,'bar'),f=el('i');f.style.height=Math.round(n/max*70)+'px';b.append(el('b',String(n)),f,el('span',d.slice(8)+'/'+d.slice(5,7)));bars.append(b)}
+        c.append(bars);root.append(c);
+        const c2=card();c2.append(el('strong','Packs et cosmétiques possédés'));
+        if(!s.items.length)c2.append(el('p','Aucun pour l’instant.','empty'));
+        for(const x of s.items)c2.append(el('div',x.count+' × '+x.n));
+        const lab={admin:'donnés par le panel',stripe:'payés par carte',code:'activés par code',parrainage:'parrainage'};
+        c2.append(el('p','Origine : '+(Object.entries(s.sources).map(([k,v])=>v+' '+(lab[k]||k)).join(' · ')||'—'),'muted'));root.append(c2);
+        const c3=card();c3.append(el('strong','Sauvegardes refusées par l’anti-triche (depuis le dernier redémarrage)'));
+        if(!s.suspects.length)c3.append(el('p','Aucune.','empty'));for(const x of s.suspects)c3.append(el('div',x.name+' · '+x.count+' refus'));root.append(c3);
+      }
+      let CAT=[];
+      const KINDS=[['gift','Récompenses (parrainage, événements)'],['pack','Packs'],['cos','Cosmétiques premium'],['style','Styles mythiques (armes, outils, armures)'],['skin','Tenues mythiques']];
+      function buildShop(shop,p,owned,form){
+        const boxes=[];
+        for(const [kind,label] of KINDS){
+          const list=CAT.filter(x=>x.kind===kind);if(!list.length)continue;
+          const g=el('fieldset'),lg=el('legend',label+' ');g.append(lg);
+          const mine=[];
+          lg.append(btn('Tout',()=>mine.forEach(b=>b.checked=true)),btn('Rien',()=>mine.forEach(b=>b.checked=false)));
+          for(const x of list){
+            const l=el('label'),b=document.createElement('input');b.type='checkbox';b.value=x.id;b.checked=owned.has(x.id);
+            l.append(b,el('span',' '+x.n+(x.eur?' · '+x.eur:'')+((p.saved||[]).includes(x.id)&&!(p.items||[]).includes(x.id)?' (déjà en jeu)':'')));
+            if(x.d)l.title=x.d;g.append(l);boxes.push(b);mine.push(b);
+          }
+          shop.append(g);
+        }
+        const msg=el('span','','muted');
+        shop.append(btn('Enregistrer les achats de '+p.name,async()=>{
+          const ids=boxes.filter(b=>b.checked).map(b=>b.value),lost=boxes.filter(b=>!b.checked&&owned.has(b.value)).length;
+          if(lost&&!confirm('Retirer '+lost+' achat(s) à '+p.name+' ?'))return;
+          try{const r=await api('/api/admin/players/'+encodeURIComponent(p.id)+'/items',{method:'POST',body:JSON.stringify({ids,note:form.reason.value.trim()})});
+            msg.textContent=' Enregistré : '+r.added.length+' donné(s), '+r.removed.length+' retiré(s). Le joueur les reçoit en jeu en 2 minutes au plus (ou à sa prochaine connexion).';msg.className='good';
+            p.items=r.items;owned.clear();ids.forEach(i=>owned.add(i))}
+          catch(e){msg.textContent=' '+e.message;msg.className='bad'}
+        }),msg);
+      }
       async function loadPlayers(){
+        if(!CAT.length){try{CAT=(await api('/api/admin/catalog')).catalog||[]}catch(e){}}
         const root=$('#players'),tools=el('div',null,'tools'),search=document.createElement('input'),find=btn('Rechercher',()=>loadPlayers());
         search.id='playerSearch';search.placeholder='Pseudo ou identifiant';search.value=$('#playerSearch')?$('#playerSearch').value:'';
         tools.append(search,find);
@@ -148,7 +198,16 @@
             if(!confirm((action==='grant'?'Activer le passe premium (Saison en cours) pour ':'Retirer le passe premium de ')+p.name+' ?'))return;
             try{await api('/api/admin/players/'+encodeURIComponent(p.id)+'/pass',{method:'POST',body:JSON.stringify({action,note:form.reason.value.trim()})});await loadPlayers()}catch(e){error($('#panelError'),e.message)}
           }));
-          head.append(info,status);c.append(head,controls);root.append(c);
+          controls.append(btn('Donner des pièces…',async()=>{
+            const v=prompt('Combien de pièces donner à '+p.name+' ? (1 à 1 000 000)','1000');if(v==null)return;const amount=Math.floor(Number(String(v).replace(/\s/g,'')));
+            if(!(amount>=1&&amount<=1000000))return error($('#panelError'),'Montant invalide.');
+            try{await api('/api/admin/players/'+encodeURIComponent(p.id)+'/coins',{method:'POST',body:JSON.stringify({amount,note:form.reason.value.trim()})});error($('#panelError'),'');alert(amount.toLocaleString('fr-FR')+' pièces envoyées à '+p.name+'. Il les reçoit en jeu en 2 minutes au plus.')}catch(e){error($('#panelError'),e.message)}
+          }));
+          const owned=new Set([...(p.items||[]),...(p.saved||[])]),names=CAT.filter(x=>owned.has(x.id)).map(x=>x.n);
+          info.append(el('div','Achats : '+(names.length?names.join(', '):'aucun'),'muted'));
+          const shop=el('div',null,'shop');shop.hidden=true;
+          controls.append(btn('Packs et cosmétiques…',()=>{shop.hidden=!shop.hidden;if(!shop.hidden&&!shop.firstChild)buildShop(shop,p,owned,form)}));
+          head.append(info,status);c.append(head,controls,shop);root.append(c);
         }
       }
       async function loadTrades(){

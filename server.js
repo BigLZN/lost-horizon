@@ -149,6 +149,52 @@ function recordPeerTrade(peer, at) {
 /* ---------- achats (passe premium) : gardés côté serveur, jamais modifiables par le jeu ---------- */
 const PRIV = p => /^(pay|bug|moderation|admin_audit|market_audit)(\/|$)/.test(p || '');
 const hasPass = (uid, season = PASS_SEASON) => { const d = DOCS.get('pay/' + uid); return !!(d && d[season]); };
+/* achats donnés à la main depuis le panel admin (packs, cosmétiques premium, styles et skins mythiques) */
+let PAID = []; try { PAID = require('./catalog.json'); } catch (e) { console.error('[admin] catalog.json illisible', e.message); }
+const PAID_IDS = new Set(PAID.map(x => x.id));
+const paidFor = uid => { const d = DOCS.get('pay/' + uid) || {}; return { items: Object.keys(d.items || {}).filter(k => PAID_IDS.has(k)), rev: (Array.isArray(d.rev) ? d.rev : []).filter(k => PAID_IDS.has(k)) }; };
+const ownedInSave = uid => { const s = DOCS.get('scores/' + uid) || {}, a = v => Array.isArray(v) ? v : []; return new Set([...a(s.cos && s.cos.o), ...a(s.im), ...a(s.own)].filter(k => PAID_IDS.has(k))); };
+const arr = v => Array.isArray(v) ? v : [];
+const PSKIN = new Map(); for (const x of PAID) for (const k of arr(x.skins)) PSKIN.set(k, [...(PSKIN.get(k) || []), x.id]);
+const STYLE_IX = new Map(PAID.filter(x => x.kind === 'style' && x.ix).map(x => [x.ix, x.id]));
+const cents = x => Math.round(parseFloat(String(x.eur || '').replace(',', '.')) * 100) || 0;
+function grantItem(uid, id, info) {
+  if (!USER_BY_ID.get(uid) || !PAID_IDS.has(id)) return false;
+  const p = 'pay/' + uid, d = { ...(DOCS.get(p) || {}) }, items = { ...(d.items || {}) };
+  if (!items[id]) items[id] = { at: Date.now(), ...info };
+  d.items = items; d.rev = arr(d.rev).filter(k => k !== id);
+  DOCS.set(p, d); persist(p, d);
+  console.log('[achat]', id, USER_BY_ID.get(uid).name, info && (info.sid || info.by));
+  return true;
+}
+/* la sauvegarde ne garde un objet payant que s'il a été payé, donné, activé par code, ou s'il y était déjà avant ce contrôle */
+function sanitizePaid(uid, prev, next) {
+  const d = DOCS.get('pay/' + uid) || {}, items = d.items || {}, rev = new Set(arr(d.rev));
+  const had = new Set(prev ? [...arr(prev.cos && prev.cos.o), ...arr(prev.im), ...arr(prev.own)] : []);
+  const okId = k => !rev.has(k) && !!(items[k] || had.has(k));
+  const ok = k => PSKIN.has(k) ? PSKIN.get(k).some(okId) : !PAID_IDS.has(k) || okId(k);
+  let cut = 0; const keep = L => { const r = L.filter(k => typeof k !== 'string' || ok(k)); cut += L.length - r.length; return r; };
+  if (next.cos && typeof next.cos === 'object' && Array.isArray(next.cos.o)) next.cos.o = keep(next.cos.o);
+  if (Array.isArray(next.im)) next.im = keep(next.im);
+  if (Array.isArray(next.own)) next.own = keep(next.own);
+  if (typeof next.skin === 'string' && !ok(next.skin)) { next.skin = 'base'; cut++; }
+  if (next.is && typeof next.is === 'object') for (const k in next.is) { const id = STYLE_IX.get(next.is[k]); if (id && !ok(id)) { next.is[k] = 0; cut++; } }
+  if (cut) console.warn('[achats] retiré de la sauvegarde de', (USER_BY_ID.get(uid) || {}).name, ':', cut, 'objet(s) non payé(s)');
+}
+/* codes signés : vérifiés aussi par le serveur (clé publique, la clé privée n'est jamais ici) */
+let MYPUBKEY = null; try { MYPUBKEY = crypto.createPublicKey({ key: require('./mypub.json'), format: 'jwk' }); } catch (e) { console.error('[codes] mypub.json illisible', e.message); }
+function codeItem(uid, code) {
+  const m = /^LH-([a-z0-9_]+)-([A-Za-z0-9_-]+)$/.exec(String(code || '').trim());
+  if (!m || !MYPUBKEY || !PAID_IDS.has(m[1])) return null;
+  try { return crypto.verify('sha256', Buffer.from(m[1] + '|' + uid), { key: MYPUBKEY, dsaEncoding: 'ieee-p1363' }, Buffer.from(m[2], 'base64url')) ? m[1] : null; } catch (e) { return null; }
+}
+/* pièces offertes (panel admin, parrainage) : réclamées par le jeu, tolérées par l'anti-triche */
+const COIN_ALLOW = new Map();
+function giftCoins(uid, n, note) {
+  const p = 'pay/' + uid, d = { ...(DOCS.get(p) || {}) };
+  d.gifts = [...arr(d.gifts).slice(-50), { id: crypto.randomUUID(), n, note: note || '', at: Date.now() }];
+  DOCS.set(p, d); persist(p, d);
+}
 function grantPass(uid, season, info) {
   if (!USER_BY_ID.get(uid)) return false;
   const p = 'pay/' + uid, d = { ...(DOCS.get(p) || {}) };
@@ -198,15 +244,17 @@ function checkScore(user, prev, next) {
   if (n(next.coins) < 0 || n(next.tot) < 0) return reject(user, 'négatif');
   // le passe premium ne s'active que s'il a été payé (ou s'il était déjà actif avant la vente en euros)
   if (next.bp && typeof next.bp === 'object' && next.bp.pr && !(prev && prev.bp && prev.bp.pr) && !hasPass(user.id, next.bp.s || PASS_SEASON)) next.bp.pr = 0;
-  if (!prev) return !(n(next.coins) > 20000 || n(next.lvl) > 5 || n(next.tot) > 20000) || reject(user, 'nouveau compte'); // nouveau compte
+  sanitizePaid(user.id, prev, next);
+  const allow = COIN_ALLOW.get(user.id) || 0;
+  if (!prev) return !(n(next.coins) > 20000 + allow || n(next.lvl) > 5 || n(next.tot) > 20000) || reject(user, 'nouveau compte'); // nouveau compte
   const now = Date.now(), last = LASTW.get(user.id) || 0, mins = Math.min(120, Math.max(0.25, (now - last) / 60000));
   const dc = n(next.coins) - n(prev.coins), dl = n(next.lvl) - n(prev.lvl), dt = n(next.tot) - n(prev.tot), dk = n(next.kills) - n(prev.kills);
   // gains proportionnels au temps écoulé depuis la dernière écriture acceptée (une vente au marché reste possible)
-  const cap = Math.min(80000, 30000 + 6000 * mins);
+  const cap = Math.min(80000, 30000 + 6000 * mins) + allow;
   if (dc > cap || dt > cap || dl > 4 || dk > 10 + 5 * mins) return reject(user, 'gain trop rapide', { dc, dt, dl, dk, mins: +mins.toFixed(1) });
   const own = (x) => (Array.isArray(x) ? x.length : 0);
   if (own(next.own) - own(prev.own) > 3) return reject(user, 'tenues');
-  LASTW.set(user.id, now);
+  LASTW.set(user.id, now); COIN_ALLOW.delete(user.id);
   return true;
 }
 
@@ -269,6 +317,7 @@ app.post('/api/stripe/webhook', express.raw({ type: '*/*', limit: '200kb' }), (r
   if (ev.type === 'checkout.session.completed' || ev.type === 'checkout.session.async_payment_succeeded') {
     const se = ev.data && ev.data.object;
     if (se && se.payment_status === 'paid' && se.metadata && se.metadata.kind === 'pass') grantPass(se.client_reference_id, se.metadata.season || PASS_SEASON, { sid: se.id, amount: se.amount_total });
+    if (se && se.payment_status === 'paid' && se.metadata && se.metadata.kind === 'item') grantItem(se.client_reference_id, se.metadata.item, { by: 'stripe', sid: se.id, amount: se.amount_total });
   }
   res.json({ received: true });
 });
@@ -302,7 +351,8 @@ function adminAuth(req, res, next) {
 const baseUrl = req => PUBLIC_URL || ((String(req.headers['x-forwarded-proto'] || '').split(',')[0] || req.protocol || 'https') + '://' + req.headers.host);
 app.get('/api/pass', (req, res) => {
   const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
-  res.json({ enabled: !!STRIPE_KEY, price: PASS_PRICE, season: PASS_SEASON, owned: hasPass(u.id) });
+  const pd = DOCS.get('pay/' + u.id) || {};
+  res.json({ enabled: !!STRIPE_KEY, price: PASS_PRICE, season: PASS_SEASON, owned: hasPass(u.id), ...paidFor(u.id), gifts: arr(pd.gifts).filter(g => !g.claimed).length, ref: pd.ref ? ((USER_BY_ID.get(pd.ref.by) || {}).name || '?') : null, refs: arr(pd.refs).length, canRef: !pd.ref && Date.now() - ((USER_BY_ID.get(u.id) || {}).created || 0) < REF_DAYS * 864e5 });
 });
 app.post('/api/pass/checkout', async (req, res) => {
   const u = authUser(req); if (!u) return res.status(401).json({ err: 'Connecte-toi d’abord' });
@@ -330,6 +380,90 @@ app.post('/api/pass/verify', async (req, res) => {
     if (se.payment_status === 'paid' && se.client_reference_id === u.id && se.metadata && se.metadata.kind === 'pass') { grantPass(u.id, se.metadata.season || PASS_SEASON, { sid: se.id, amount: se.amount_total }); return res.json({ owned: true }); }
     res.json({ owned: false });
   } catch (e) { console.error('[stripe]', e.message); res.status(502).json({ err: 'Vérification impossible' }); }
+});
+/* ---------- boutique : packs et cosmétiques par carte, codes, pièces offertes, parrainage ---------- */
+app.post('/api/shop/checkout', async (req, res) => {
+  const u = authUser(req); if (!u) return res.status(401).json({ err: 'Connecte-toi d’abord' });
+  if (!STRIPE_KEY) return res.status(503).json({ err: 'Le paiement n’est pas encore ouvert' });
+  if (!req.body || req.body.cgv !== true) return res.status(400).json({ err: 'Tu dois accepter les conditions de vente' });
+  const it = PAID.find(x => x.id === String(req.body.id || '') && x.kind !== 'gift'), price = it ? cents(it) : 0;
+  if (!it || price < 50) return res.status(400).json({ err: 'Objet inconnu' });
+  if (paidFor(u.id).items.includes(it.id)) return res.json({ owned: true });
+  try {
+    const b = baseUrl(req);
+    const se = await stripe('POST', 'checkout/sessions', {
+      mode: 'payment', 'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': 'eur', 'line_items[0][price_data][unit_amount]': String(price),
+      'line_items[0][price_data][product_data][name]': 'Lost Horizon : ' + it.n,
+      'line_items[0][price_data][product_data][description]': 'Contenu cosmétique pour le compte ' + u.name,
+      client_reference_id: u.id, 'metadata[kind]': 'item', 'metadata[item]': it.id, 'metadata[uid]': u.id, 'metadata[name]': u.name,
+      success_url: b + '/?shop=ok&session_id={CHECKOUT_SESSION_ID}', cancel_url: b + '/?shop=cancel', locale: 'fr'
+    });
+    res.json({ url: se.url });
+  } catch (e) { console.error('[stripe]', e.message); res.status(502).json({ err: 'Paiement indisponible pour le moment' }); }
+});
+app.post('/api/shop/verify', async (req, res) => {
+  const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
+  const sid = String((req.body && req.body.session_id) || ''); if (!STRIPE_KEY || !/^cs_[A-Za-z0-9_]+$/.test(sid)) return res.status(400).json({ err: 'session' });
+  try {
+    const se = await stripe('GET', 'checkout/sessions/' + encodeURIComponent(sid));
+    if (se.payment_status === 'paid' && se.client_reference_id === u.id && se.metadata && se.metadata.kind === 'item' && grantItem(u.id, se.metadata.item, { by: 'stripe', sid: se.id, amount: se.amount_total })) return res.json({ owned: true, id: se.metadata.item });
+    res.json({ owned: false });
+  } catch (e) { console.error('[stripe]', e.message); res.status(502).json({ err: 'Vérification impossible' }); }
+});
+const redeemFails = new Map();
+const giftClaimsInProgress = new Set();
+app.post('/api/redeem', (req, res) => {
+  const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
+  const f = redeemFails.get(u.id) || { n: 0, at: Date.now() }; if (Date.now() - f.at > 600000) { f.n = 0; f.at = Date.now(); }
+  if (f.n >= 10) return res.status(429).json({ err: 'Trop d’essais, réessaie dans 10 minutes' });
+  const id = codeItem(u.id, req.body && req.body.code);
+  if (!id) { f.n++; redeemFails.set(u.id, f); return res.status(400).json({ err: 'Ce code n’est pas valable pour ton compte' }); }
+  if (arr((DOCS.get('pay/' + u.id) || {}).rev).includes(id)) return res.status(403).json({ err: 'Cet achat a été retiré de ton compte : contacte l’équipe sur Discord' });
+  grantItem(u.id, id, { by: 'code' });
+  res.json({ ok: true, id });
+});
+app.post('/api/gift/claim', async (req, res) => {
+  const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
+  if (giftClaimsInProgress.has(u.id)) return res.status(409).json({ err: 'Réclamation déjà en cours' });
+  giftClaimsInProgress.add(u.id);
+  try {
+    const p = 'pay/' + u.id, d = { ...(DOCS.get(p) || {}) }, open = arr(d.gifts).filter(g => !g.claimed);
+    if (!open.length) return res.json({ coins: 0, notes: [] });
+    const coins = open.reduce((a, g) => a + (+g.n || 0), 0);
+    d.gifts = arr(d.gifts).map(g => g.claimed ? g : { ...g, claimed: Date.now() });
+    await writeStoredDoc(p, d);
+    COIN_ALLOW.set(u.id, (COIN_ALLOW.get(u.id) || 0) + coins);
+    res.json({ coins, notes: open.map(g => g.note).filter(Boolean) });
+  } catch (e) {
+    console.error('[cadeau] réclamation', e.message);
+    res.status(500).json({ err: 'Réessaie dans un instant' });
+  } finally {
+    giftClaimsInProgress.delete(u.id);
+  }
+});
+const REF_DAYS = 14, REF_LVL = 3, REF_MAX = 20, REF_COINS = 1000, REF_ITEM = 'c_em_parrain';
+const referralLocks = new Set();
+app.post('/api/referral', async (req, res) => {
+  const u = authUser(req); if (!u) return res.status(401).json({ err: 'non connecté' });
+  const name = String(req.body && req.body.name || '').trim().toLowerCase(), sp = USERS.get(name);
+  if (!sp || sp.id === u.id) return res.status(400).json({ err: 'Aucun joueur ne porte ce pseudo' });
+  if (referralLocks.has(u.id) || referralLocks.has(sp.id)) return res.status(409).json({ err: 'Un parrainage est déjà en cours pour ce compte' });
+  referralLocks.add(u.id); referralLocks.add(sp.id);
+  try {
+    const p = 'pay/' + u.id, d = { ...(DOCS.get(p) || {}) };
+    if (d.ref) return res.status(400).json({ err: 'Tu as déjà un parrain' });
+    if (Date.now() - ((USER_BY_ID.get(u.id) || {}).created || 0) > REF_DAYS * 864e5) return res.status(400).json({ err: 'Le parrainage est réservé aux comptes de moins de ' + REF_DAYS + ' jours' });
+    if ((+((DOCS.get('scores/' + u.id) || {}).lvl) || 0) < REF_LVL) return res.status(400).json({ err: 'Atteins le niveau ' + REF_LVL + ' pour valider ton parrain' });
+    const sd0 = DOCS.get('pay/' + sp.id) || {};
+    if (sd0.ref && sd0.ref.by === u.id) return res.status(400).json({ err: 'Ce joueur est déjà ton filleul' });
+    if (arr(sd0.refs).length >= REF_MAX) return res.status(400).json({ err: 'Ce joueur a déjà atteint le maximum de filleuls' });
+    d.ref = { by: sp.id, at: Date.now() }; await writeStoredDoc(p, d);
+    const sp_ = 'pay/' + sp.id, sd = { ...(DOCS.get(sp_) || {}) }; sd.refs = [...arr(sd.refs), { id: u.id, at: Date.now() }]; await writeStoredDoc(sp_, sd);
+    grantItem(u.id, REF_ITEM, { by: 'parrainage' }); grantItem(sp.id, REF_ITEM, { by: 'parrainage' });
+    giftCoins(u.id, REF_COINS, 'Parrainage : bienvenue !'); giftCoins(sp.id, REF_COINS, 'Parrainage : ' + u.name + ' t’a choisi comme parrain');
+    res.json({ ok: true, sponsor: sp.name });
+  } catch (e) { console.error('[parrainage]', e.message); res.status(500).json({ err: 'Réessaie dans un instant' }); }
+  finally { referralLocks.delete(u.id); referralLocks.delete(sp.id); }
 });
 app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
 app.get('/api/admin/bugs', adminAuth, (req, res) => {
@@ -359,7 +493,7 @@ app.get('/api/admin/players', adminAuth, (req, res) => {
       const score = DOCS.get('scores/' + u.id) || {};
       const moderation = moderationFor(u.id);
       return { id: u.id, name: u.name, created: u.created || null, level: +score.lvl || 0, coins: +score.coins || 0, kills: +score.kills || 0,
-        banned: ruleActive(moderation.ban), ban: moderation.ban, muted: ruleActive(moderation.mute), mute: moderation.mute, pass: hasPass(u.id) };
+        banned: ruleActive(moderation.ban), ban: moderation.ban, muted: ruleActive(moderation.mute), mute: moderation.mute, pass: hasPass(u.id), items: paidFor(u.id).items, saved: [...ownedInSave(u.id)] };
     }).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300);
   res.json({ players });
 });
@@ -402,6 +536,54 @@ app.post('/api/admin/players/:id/pass', adminAuth, async (req, res) => {
     trimStoredPrefix('admin_audit', 1000);
     res.json({ ok: true, pass: hasPass(id) });
   } catch (e) { console.error('[admin] passe premium', e.message); res.status(500).json({ err: 'Impossible d’enregistrer le changement' }); }
+});
+app.post('/api/admin/players/:id/coins', adminAuth, async (req, res) => {
+  const id = String(req.params.id || ''), user = USER_BY_ID.get(id), n = Math.floor(Number(req.body && req.body.amount));
+  if (!user) return res.status(404).json({ err: 'Joueur introuvable' });
+  if (!Number.isSafeInteger(n) || n < 1 || n > 1000000) return res.status(400).json({ err: 'Montant invalide (1 à 1 000 000)' });
+  const note = String(req.body && req.body.note || '').trim().slice(0, 200);
+  try {
+    giftCoins(id, n, note || 'Cadeau de l’équipe');
+    const audit = { id: crypto.randomUUID(), action: 'coins', target: id, targetName: user.name, reason: n.toLocaleString('fr-FR') + ' pièces' + (note ? ' · ' + note : ''), at: Date.now() };
+    await writeStoredDoc('admin_audit/' + audit.id, audit); trimStoredPrefix('admin_audit', 1000);
+    res.json({ ok: true });
+  } catch (e) { console.error('[admin] pièces', e.message); res.status(500).json({ err: 'Impossible d’enregistrer le don' }); }
+});
+app.get('/api/admin/stats', adminAuth, (req, res) => {
+  const now = Date.now(), day = t => new Date(t + 3600000).toISOString().slice(0, 10), days = {};
+  for (let i = 13; i >= 0; i--) days[day(now - i * 864e5)] = 0;
+  let total = 0; for (const u of USERS.values()) { total++; const k = u.created ? day(u.created) : ''; if (k in days) days[k]++; }
+  const online = new Set([...PEERS.values()].map(p => p.by)), items = {}, src = {}; let pass = 0, revenue = 0, coinsGiven = 0, refs = 0;
+  for (const [p, d] of DOCS) { if (!p.startsWith('pay/')) continue;
+    if (d[PASS_SEASON]) { pass++; revenue += +d[PASS_SEASON].amount || 0; }
+    for (const [k, v] of Object.entries(d.items || {})) { items[k] = (items[k] || 0) + 1; const b = v.by || '?'; src[b] = (src[b] || 0) + 1; revenue += +v.amount || 0; }
+    for (const g of arr(d.gifts)) coinsGiven += +g.n || 0; if (d.ref) refs++; }
+  let active = 0; for (const [p, d] of DOCS) if (p.startsWith('scores/') && d && now - (+d.ts || +d.t || 0) < 864e5) active++;
+  res.json({ online: online.size, onlineNames: [...online].map(i => (USER_BY_ID.get(i) || {}).name || i).sort(), total, signups: days, pass, items: PAID.map(x => ({ id: x.id, n: x.n, kind: x.kind, count: items[x.id] || 0 })).filter(x => x.count), sources: src, stripeCents: revenue, coinsGiven, referrals: refs, suspects: [...SUSPECT].map(([i, c]) => ({ name: (USER_BY_ID.get(i) || {}).name || i, count: c })).sort((a, b) => b.count - a.count).slice(0, 20), bases: [...DOCS.keys()].filter(p => p.startsWith('bases/')).length });
+});
+app.get('/api/admin/catalog', adminAuth, (req, res) => res.json({ catalog: PAID }));
+/* liste complète voulue pour ce joueur : ce qui est coché est donné, ce qui est décoché est retiré */
+app.post('/api/admin/players/:id/items', adminAuth, async (req, res) => {
+  const id = String(req.params.id || ''), user = USER_BY_ID.get(id);
+  if (!user) return res.status(404).json({ err: 'Joueur introuvable' });
+  const ids = req.body && req.body.ids;
+  if (!Array.isArray(ids) || ids.length > 500 || ids.some(k => typeof k !== 'string' || !PAID_IDS.has(k))) return res.status(400).json({ err: 'Liste d’objets invalide' });
+  const note = String(req.body && req.body.note || '').trim().slice(0, 300), want = new Set(ids);
+  try {
+    const p = 'pay/' + id, d = { ...(DOCS.get(p) || {}) }, items = { ...(d.items || {}) }, rev = new Set(Array.isArray(d.rev) ? d.rev : []), saved = ownedInSave(id), added = [], removed = [];
+    for (const k of PAID_IDS) {
+      if (want.has(k)) { rev.delete(k); if (!items[k] && !saved.has(k)) { items[k] = { at: Date.now(), by: 'admin', note }; added.push(k); } else if (!items[k]) items[k] = { at: Date.now(), by: 'admin', note: 'déjà en jeu' }; }
+      else if (items[k] || saved.has(k)) { delete items[k]; rev.add(k); removed.push(k); }
+    }
+    d.items = items; d.rev = [...rev];
+    await writeStoredDoc(p, d);
+    if (added.length || removed.length) {
+      const audit = { id: crypto.randomUUID(), action: 'items', target: id, targetName: user.name, reason: [added.length ? 'Donné : ' + added.join(', ') : '', removed.length ? 'Retiré : ' + removed.join(', ') : '', note].filter(Boolean).join(' · ').slice(0, 900), at: Date.now() };
+      await writeStoredDoc('admin_audit/' + audit.id, audit);
+      trimStoredPrefix('admin_audit', 1000);
+    }
+    res.json({ ok: true, added, removed, items: paidFor(id).items });
+  } catch (e) { console.error('[admin] achats', e.message); res.status(500).json({ err: 'Impossible d’enregistrer le changement' }); }
 });
 app.get('/api/admin/market-audit', adminAuth, (req, res) => {
   const trades = [...DOCS].filter(([p]) => p.startsWith('market_audit/')).map(([p, trade]) => ({

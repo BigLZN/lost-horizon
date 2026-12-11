@@ -1,6 +1,6 @@
-# Lost Horizon v7.8 (alpha) : mise en ligne sur Fly.io
+# Lost Horizon v7.30.1 (alpha) : mise en ligne sur Fly.io
 
-Ce dossier contient le jeu (`public/index.html`), le serveur multijoueur (`server.js`), la page des conditions de vente (`public/cgv.html`) et la configuration Fly.io (`fly.toml`, `Dockerfile`).
+Ce dossier contient le jeu (`public/index.html`), le serveur multijoueur (`server.js`), la page des conditions de vente (`public/cgv.html`) et la configuration Fly.io (`fly.toml`, `Dockerfile`). `catalog.json` et `mypub.json` sont aussi nécessaires au serveur pour le catalogue des achats et la vérification des codes Discord ; garde-les dans le déploiement. `mypub.json` contient uniquement la clé publique, jamais la clé privée de signature.
 
 ## 1. Installer l’outil Fly (une seule fois)
 - Windows (PowerShell) : `pwsh -Command "iwr https://fly.io/install.ps1 -useb | iex"`
@@ -59,4 +59,4 @@ Node.js 20 ou plus, puis dans le dossier : `npm install` et `npm start`, et ouvr
 - Comptes joueurs (mot de passe chiffré avec scrypt, jeton signé), une seule session par compte.
 - Temps réel par WebSocket : présence des joueurs, coups, éliminations.
 - Base de données : sauvegardes, bases, marché, classements, achats, signalements de bugs.
-- Anti-triche : gains limités selon le temps, valeurs impossibles refusées, premium impossible à activer sans paiement, dégâts plafonnés, nombre de messages limité.
+- Anti-triche : gains limités selon le temps, valeurs impossibles refusées, achats vérifiés côté serveur, dégâts plafonnés, nombre de messages limité.
